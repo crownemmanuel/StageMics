@@ -19,7 +19,9 @@ pnpm mcp            # the MCP server (an agent starts it; see "Agents")
 pnpm build:audio    # the Dante capture helper (native/audio, Rust); pnpm dev builds it too
 ```
 
-The desktop app starts the service and quits it with the window. If a service is already answering on port 1450 (for example `pnpm serve`), the window uses that one instead.
+The desktop app starts the service and quits it with the window. If the service stops by itself while the app is open, the app starts it again (five quick stops in a row and it gives up): the screen reconnects on its own, the desk keeps every mic as it was, the scene and cue are restored and a recording carries on. If a service is already answering on port 1450 (for example `pnpm serve`), the window uses that one instead.
+
+On a Mac the service keeps the computer from falling asleep while it runs (`caffeinate`, idle sleep only: the display may still sleep and closing the lid still sleeps), so a show computer that only gets OSC from LiveStage does not doze off mid-show. `SOUND_KEEP_AWAKE=0` turns that off. On Windows set the power plan to never sleep.
 
 Service options (arguments or environment):
 
@@ -31,6 +33,7 @@ Service options (arguments or environment):
 | `--osc-port <n>` | `SOUND_OSC_PORT` | 1451 |
 | `--desk-readonly` | `SOUND_DESK_READONLY=1` | off: only questions ever go to the desk |
 | `--open` | | open the operator window once listening |
+| | `SOUND_KEEP_AWAKE=0` | on: a Mac does not idle-sleep while the service runs |
 
 Once HTTP and OSC are listening it prints one machine-readable line, then keeps logging:
 
@@ -111,7 +114,7 @@ Recorder tab → **Record**. The rules:
 - One track per **character**, for the whole recording. A mic is written only while it is live, as the desk reports it (cues, buttons, OSC, someone on the surface: all the same); muted time is silence.
 - The audio goes to whoever wears that mic in the live scene, so when Mary moves from pack 1 to pack 3 between scenes her audio stays on Mary's track. A mic that is live with nobody in the scene's cast on it (a stray, or no scene active) goes to a "Mic n" track.
 - 100 ms before an unmute and 250 ms after a mute are kept (Recorder settings), so the first and last syllable survive a late mute. Opened again within those 250 ms, the same stretch just carries on.
-- On disk a recording is made of **segments**: one mono 24-bit WAV per stretch of one mic, from when it opens to when it is muted, the scene changes or the person on it changes. Each is finished (sizes written, synced) as it closes; open ones get their sizes written every 2 s and are synced every 6 s, and `session.json` (what is where on the timeline) is replaced atomically on every change.
+- On disk a recording is made of **segments**: one mono 24-bit WAV per stretch of one mic, from when it opens to when it is muted, the scene changes or the person on it changes. Each is finished (sizes written, synced) as it closes; open ones get their sizes written every 2 s and are synced every 6 s, and `session.json` (what is where on the timeline) is replaced atomically on every change. If the disk stops taking data (256 MB of audio waiting), the recording is closed with an error on the Recorder tab rather than filling the memory: the mics never go down with the recorder.
 - The **Recorder** tab says at a glance whether it is working: the time, *Recording: 3 tracks going to disk · last write 0.2 s ago* (or exactly what is wrong), who is being written right now, a lane per track showing where there is sound, the disk space, and warnings (no audio coming in, a slow disk, low space, mics without a Dante channel). **Mark** drops a marker the editor sees.
 - **A recording only ends when you press Stop.** If the app stops while recording (crash, power, quit), the open segments are repaired from what is on disk at the next start, and if that is within 10 minutes the recording carries on on the same timeline, with silence (and a marker) for the time it was away. Older ones are just closed ("closed after a stop"). The same goes for the audio stopping mid-show: the recording waits and goes on when it is back, placed by the clock.
 - The app does not install an update while recording.
@@ -266,14 +269,15 @@ Every command (`app/server/spec.ts`) goes through `Engine.run()` in `app/server/
 
 ## The pretend desk
 
-`pnpm fake-dlive` (or `node scripts/fake-dlive.ts --port 51325 --host 127.0.0.1 --midi 12`) is a TCP server that speaks the dLive's MIDI over TCP: it keeps mutes, faders, names, colours and send levels, answers the "get" questions like the desk, logs every message, and relays every change to the other connected clients (so a second client can play someone on the surface). Seeded like the show desk: inputs 77–88 named Drama1 … Dram12 (muted), mono FX sends 2 "HALL" and 3 "DELAY", FX return 3 "DELAY" at −∞, DCA 10 "FX" muted. `kill -USR2 <pid>` prints its state.
+`pnpm fake-dlive` (or `node scripts/fake-dlive.ts --port 51325 --host 127.0.0.1 --midi 12`) is a TCP server that speaks the dLive's MIDI over TCP: it keeps mutes, faders, names, colours and send levels, answers the "get" questions like the desk, logs every message, and relays every change to the other connected clients (so a second client can play someone on the surface). Seeded like the show desk: inputs 77–88 named Drama1 … Dram12 (muted), mono FX sends 2 "HALL" and 3 "DELAY", FX return 3 "DELAY" at −∞, DCA 10 "FX" muted. `kill -USR2 <pid>` prints its state. A client can take it off the network for a few seconds with `F0 7D 41 57 <seconds> F7` (not a dLive message): everyone is dropped and it comes back with its state as it was, like a cable pulled out and put back (`pnpm check` uses it).
 
 ## Safety notes
 
 - A fresh install starts in **dry run**: nothing reaches a console until someone chooses "dLive desk" (and confirms the address).
 - The app only ever writes mutes of the 12 mic inputs and send levels from those inputs into the presets' FX sends. It never sends faders, names, colours or scene recalls.
 - The Dante input, the signal alerts and the recorder only read audio; they never send anything to the desk.
-- Everything else it sends is a question (names, mutes, faders, send levels), including a heartbeat every 4 s that notices a dead link within ~13 s and reconnects with backoff (0.5 s … 10 s). Mutes and unmutes written in the 20 s before a link was found dead may not have arrived, so they wait ("Waiting for the desk") and go out again when it is back.
+- Everything else it sends is a question (names, mutes, faders, send levels), including a heartbeat every 4 s that notices a dead link within ~13 s and reconnects with backoff (0.5 s … 10 s). Mutes and unmutes written in the 20 s before a link was found dead may not have arrived, so they wait ("Waiting for the desk") and go out again when it is back. The same goes for effect send levels: an effect cleared (or set) while the desk is away is put right on the desk when it returns.
+- The desk reports every change on every channel. Only the mics, the extra channels and what the effect presets use are followed; the rest is ignored, and the screens get at most one state update every 40 ms, so someone riding faders all show does not slow the operator screen.
 - `SOUND_DESK_READONLY=1` lets you look at a live desk with only questions going out (mutes and sends are logged, not sent).
 - The desk is shared with church services: the dLive's own scenes may change channel names or mutes; the app shows what the desk reports and does not fight it.
 

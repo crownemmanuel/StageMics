@@ -6,6 +6,10 @@
 //
 //   node scripts/fake-dlive.ts [--port 51325] [--host 127.0.0.1] [--midi 12] [--quiet]
 //
+// For tests, any client can take it off the network for a while with F0 7D 41 57 <seconds> F7 (not a dLive
+// message): every client is dropped, nobody can connect, and it comes back with its state as it was, like
+// a network cable pulled out and put back.
+//
 // Seeded like the show desk: inputs 77–88 named Drama1…Dram12 (muted), mono FX send 2 "HALL" and 3 "DELAY",
 // FX return 3 "DELAY" parked at −inf, DCA 10 "FX" muted.
 
@@ -125,6 +129,7 @@ function attach(sock: Socket) {
 
   const onSysex = (m: number[]) => {
     const bytes = [0xf0, ...m, 0xf7];
+    if (m.length === 4 && m[0] === 0x7d && m[1] === 0x41 && m[2] === 0x57) return away(m[3]);
     if (m.length < 9 || HEADER.some((h, i) => m[i] !== h)) return log(sock, "unknown SysEx", bytes);
     const off = offOf(m[7] & 0x0f);
     if (off < 0) return log(sock, "SysEx on a MIDI channel outside N…N+4", bytes);
@@ -207,6 +212,14 @@ server.on("error", (e) => {
   process.exit(1);
 });
 server.listen(PORT, HOST, () => console.log(`[fake-dlive] pretend dLive on ${HOST}:${PORT}, base MIDI channel ${BASE} (inputs 77–88 = Drama1…Dram12)`));
+
+/** Off the network for a while, state kept (see the top of this file). */
+function away(seconds: number) {
+  log(null, `! off the network for ${seconds} s`);
+  server.close();
+  for (const c of clients) c.destroy();
+  setTimeout(() => server.listen(PORT, HOST), seconds * 1000);
+}
 
 /** State dump on SIGUSR2 (kill -USR2 <pid>) for tests. */
 process.on("SIGUSR2", () => {

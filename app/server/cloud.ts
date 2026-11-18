@@ -170,10 +170,32 @@ export class CloudSync {
     if (!this.running || this.publishTimer) return;
     this.publishTimer = setTimeout(() => {
       this.publishTimer = null;
-      void this.publishShow(false).catch((e) => this.log(`cloud publish: ${e instanceof Error ? e.message : e}`));
+      void this.publishLatest().catch((e) => this.log(`cloud publish: ${e instanceof Error ? e.message : e}`));
       void this.reconcile().catch((e) => this.log(`cloud sync: ${e instanceof Error ? e.message : e}`));
     }, 400);
   }
+
+  /**
+   * One upload at a time, and one more after it when something changed meanwhile: on a slow phone hotspot two
+   * at once can land in the wrong order and leave the phones on the older scene.
+   */
+  private async publishLatest() {
+    if (this.publishing) {
+      this.publishAgain = true;
+      return;
+    }
+    this.publishing = true;
+    try {
+      do {
+        this.publishAgain = false;
+        await this.publishShow(false);
+      } while (this.publishAgain && this.running);
+    } finally {
+      this.publishing = false;
+    }
+  }
+  private publishing = false;
+  private publishAgain = false;
 
   private async publishShow(force: boolean) {
     const v = backstageView(this.engine.show, this.engine.rt);

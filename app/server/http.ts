@@ -31,6 +31,8 @@ type Role = "operator" | "backstage";
 /** Every screen gets this at least this often (state, meters or a bare heartbeat), so it can tell a dead link. */
 const HEARTBEAT_MS = 5000;
 const HEARTBEAT = JSON.stringify({ t: "hb" });
+/** State patches to the screens are at least this far apart (see broadcast). */
+const PATCH_MS = 40;
 
 export interface LogBook {
   lines: { at: number; msg: string }[];
@@ -226,8 +228,37 @@ export function startHttp(engine: Engine, port: number, logBook: LogBook, log: (
     backstageInputs = inputs;
     return true;
   }
-  /** Engine changed: tell every screen what it needs. */
+  /**
+   * Engine changed: tell every screen what it needs. The first change goes out at once (a button press shows
+   * straight away); more within the next 40 ms go out together at the end of it. Someone riding a mic's
+   * fader on the desk is 50 reports a second, and each patch is the whole runtime for every screen to redraw.
+   */
+  let patchAt = 0;
+  let patchWaiting: { show: boolean; settings: boolean; runtime: boolean } | null = null;
+  let patchTimer: ReturnType<typeof setTimeout> | null = null;
   function broadcast(what: { show: boolean; settings: boolean; runtime: boolean }) {
+    if (patchWaiting) {
+      patchWaiting.show ||= what.show;
+      patchWaiting.settings ||= what.settings;
+      patchWaiting.runtime ||= what.runtime;
+      return;
+    }
+    const wait = Math.min(PATCH_MS, patchAt + PATCH_MS - Date.now());
+    if (wait <= 0) return sendPatch(what);
+    patchWaiting = { ...what };
+    patchTimer = setTimeout(() => {
+      const w = patchWaiting!;
+      patchWaiting = null;
+      patchTimer = null;
+      try {
+        sendPatch(w);
+      } catch (e) {
+        log(`updating the screens: ${e instanceof Error ? e.message : e}`);
+      }
+    }, wait);
+  }
+  function sendPatch(what: { show: boolean; settings: boolean; runtime: boolean }) {
+    patchAt = Date.now();
     const op: Record<string, unknown> = { t: "patch" };
     if (what.show) op.show = engine.show;
     if (what.settings) {
@@ -286,6 +317,7 @@ export function startHttp(engine: Engine, port: number, logBook: LogBook, log: (
     sendLog,
     links,
     close() {
+      if (patchTimer) clearTimeout(patchTimer);
       for (const ws of clients.keys()) ws.terminate();
       wss.close();
       server.close();

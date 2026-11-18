@@ -18,7 +18,7 @@ import { fileURLToPath } from "node:url";
 import { WebSocket } from "ws";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
-import { DliveParser, dliveMute, type DliveEvent } from "../shared/dlive.ts";
+import { DliveParser, dliveFader, dliveMute, type DliveEvent } from "../shared/dlive.ts";
 import { SOUND_OSC, SOUND_OSC_REPLY } from "../shared/soundProtocol.ts";
 import { decodeOsc, encodeOsc, type OscMessage } from "./server/osc.ts";
 import { readWavInfo } from "./server/wav.ts";
@@ -143,6 +143,36 @@ try {
   }));
   ok("mic state read from the desk (all muted)", await until(async () => (await status()).mics.every((m) => m.live === false)));
 
+  // ---- choosing the desk it is already on: nothing the desk reported is forgotten
+  await api("settings.desk", { mode: "desk" });
+  await sleep(300);
+  const same = await status();
+  ok("choosing the same desk again keeps the mic states", same.desk.status === "connected" && same.mics.every((m) => m.live === false));
+
+  // ---- someone rides faders on the desk: another channel's is no news for the screens, a mic's is told at a steady pace
+  const opWs = new WebSocket(`ws://127.0.0.1:${HTTP}/ws?role=operator`);
+  let patches = 0;
+  opWs.on("message", (m) => {
+    if (String(m).startsWith('{"t":"patch"')) patches++;
+  });
+  await new Promise((r) => opWs.once("open", r));
+  const ride = async (input: number) => {
+    await sleep(300);
+    patches = 0;
+    for (let i = 0; i < 60; i++) {
+      surface.write(Uint8Array.from(dliveFader(11, { kind: "input", number: input }, 30 + i)));
+      await sleep(8);
+    }
+    await sleep(200);
+    return patches;
+  };
+  const other = await ride(1);
+  ok("a fader ridden on a channel the show does not use is not sent to the screens", other <= 5, `${other} state patches for 60 moves`);
+  const mine = await ride(77);
+  const fader77 = ((await (await fetch(`http://127.0.0.1:${HTTP}/api/state`)).json()) as any).runtime.channels["input:77"]?.fader;
+  ok("a mic's fader ridden on the desk reaches the screens, a few times a second", mine >= 2 && mine <= 30 && fader77 === 89, `${mine} state patches for 60 moves, fader ${fader77}`);
+  opWs.close();
+
   // ---- OSC from LiveStage
   osc(SOUND_OSC.ping, 1);
   ok("/sound/ping → /sound/hello", await until(() => replies.some((m) => m.address === SOUND_OSC_REPLY.hello && m.args[0] === 1 && m.args[2] === 1)));
@@ -213,6 +243,23 @@ try {
   await api("mics.set", { mics: [{ n: 1, channel: 50 }] });
   const det = await api("mics.detect");
   ok("detect from desk maps mic 1 back to In 77 (Drama1)", det.ok && det.result.changed.some((c: any) => c.mic === 1 && c.channel === 77), JSON.stringify(det.result ?? det.error));
+
+  // ---- an effect cleared while the desk is off the network must not stay on the mic
+  const sendOnDesk = async (key: string) => {
+    await api("desk.refresh");
+    await sleep(500);
+    return ((await (await fetch(`http://127.0.0.1:${HTTP}/api/state`)).json()) as any).runtime.sends[key] as number | undefined;
+  };
+  await api("fx", { who: 5, preset: "Echo" });
+  ok("Echo on mic 5 (In 81 into FX send 3 at 0 dB)", await until(() => surfaceEvents.some((e) => e.type === "send" && e.from.number === 81 && e.to.number === 3 && e.level === 0x6b), 3000));
+  surface.write(Uint8Array.from([0xf0, 0x7d, 0x41, 0x57, 3, 0xf7])); // the pretend desk leaves for 3 s and keeps its state
+  ok("… the desk drops off the network", await until(async () => (await status()).desk.status !== "connected", 3000));
+  await api("fx", { who: 5, preset: "none" });
+  await sleep(1900); // the whole 1.5 s fade out happens while the desk is away
+  ok("… and comes back", await until(async () => (await status()).desk.status === "connected", 15000));
+  connectSurface();
+  const back = await sendOnDesk("input:81>monoFxSend:3");
+  ok("… the effect cleared meanwhile is off on the desk (send at −inf)", back === 0, `send level ${back}`);
 
   // ---- the desk goes away and comes back
   desk.kill();
@@ -405,6 +452,24 @@ try {
   const c1 = await api("rec.stop");
   ok("… and stops cleanly", c1.ok && c1.result.stopped === c0.result.id);
   ok("… Shader link back after the crash, and scene_c not sent again", await until(async () => (await shader()).state === "connected", 5000) && (await sleep(2500), evs("scene.enter").length === enters));
+
+  // ---- the app is quit while recording (SIGTERM, what the desktop app sends): the recording carries on too
+  const q0 = await api("rec.start", { name: "Quit" });
+  ok("Mary written again", await until(async () => ((await api("rec.status")).result.writingNow as { track: string }[]).some((w) => w.track === "Mary"), 8000));
+  await sleep(800);
+  service.kill("SIGTERM");
+  await new Promise((r) => service.once("exit", r));
+  const left = JSON.parse(readFileSync(join(recDir, q0.result.id, "session.json"), "utf8")) as { state: string; segments: { open: boolean }[] };
+  // (Windows has no polite stop: there it is the same as the kill above.)
+  ok("quit while recording: its files are finished and it is left to carry on", left.state === "recording" && left.segments.length > 0 && (process.platform === "win32" || left.segments.every((g) => !g.open)), JSON.stringify({ state: left.state, segments: left.segments.length }));
+  service = startService();
+  ok("service back", await answers());
+  ok("… the recording carries on by itself", await until(async () => {
+    const st = (await api("rec.status")).result;
+    return st.recording && st.session?.id === q0.result.id && !!st.resumed;
+  }, 5000));
+  const q1 = await api("rec.stop");
+  ok("… and Stop ends it", q1.ok && q1.result.stopped === q0.result.id);
 } catch (e) {
   failures++;
   console.log(`FAIL ${e instanceof Error ? e.stack : e}`);

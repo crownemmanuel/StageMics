@@ -10,6 +10,7 @@
 // SIGTERM / SIGINT stop it cleanly (show and live state saved, sockets closed).
 
 import "./args.ts";
+import { spawn } from "node:child_process";
 import { appendFileSync, readFileSync, renameSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { SOUND_HTTP_PORT } from "../../shared/soundProtocol.ts";
@@ -60,6 +61,20 @@ function log(msg: string) {
 // A show must not stop because of one bad message.
 process.on("uncaughtException", (e) => log(`unexpected error: ${e.stack ?? e.message}`));
 process.on("unhandledRejection", (e) => log(`unexpected rejection: ${e instanceof Error ? e.stack ?? e.message : e}`));
+
+// A show computer that nobody touches (LiveStage drives it over OSC) must not fall asleep mid-show: the Mac
+// would stop this service with it. `caffeinate -i -w <pid>` holds off idle sleep for as long as this process
+// lives and leaves with it, however it ends. The display may still sleep, and closing the lid still sleeps.
+// SOUND_KEEP_AWAKE=0 turns it off.
+if (process.platform === "darwin" && process.env.SOUND_KEEP_AWAKE !== "0") {
+  try {
+    const awake = spawn("/usr/bin/caffeinate", ["-i", "-w", String(process.pid)], { stdio: "ignore" });
+    awake.on("error", (e) => log(`keep awake: ${e.message}`));
+    awake.unref();
+  } catch (e) {
+    log(`keep awake: ${e instanceof Error ? e.message : e}`);
+  }
+}
 
 // ---------------------------------------------------------------- wiring
 

@@ -102,6 +102,17 @@ export class Engine {
    * what was written in that time may never have reached the desk: those go out again when it is back.
    */
   private recent = new Map<number, { muted: boolean; at: number }>();
+  /**
+   * The same for effect send levels (send key → level): one that could not be written because the link was
+   * down waits here and goes out when the desk is back, so an effect cleared while the desk was away does
+   * not stay on the mic. `recentSends` are the last ones written, for the link that died unnoticed.
+   */
+  private pendingSends = new Map<string, { from: DliveChannel; to: DliveChannel; level: number }>();
+  private recentSends = new Map<string, { from: DliveChannel; to: DliveChannel; level: number; at: number }>();
+  /** Desk channels the screens and the rules use (see `watched`), for the show as it was at `watchedAt`. */
+  private watchedSet: { show: SoundShow; at: number; all: Set<string>; mics: Set<string> } | null = null;
+  private slowLogs = new Map<string, { at: number; msg: string | null; timer: ReturnType<typeof setTimeout> | null }>();
+  private lastLiveJson = "";
   private dirty = { show: false, settings: false, runtime: false };
   private flushQueued = false;
   private lastMic = new Map<number, boolean | undefined>();
@@ -209,7 +220,12 @@ export class Engine {
     const spec = (SOUND_COMMANDS as Record<string, { backstage?: boolean; live?: boolean }>)[cmd];
     if (!spec) throw new UserError(`Unknown command "${cmd}"`);
     if (source === "backstage" && !spec.backstage) throw new UserError(`${cmd} is not allowed from the backstage page`);
-    if (spec.live) this.ev.log(`${source} → ${cmd}${Object.keys(a).length ? " " + JSON.stringify(a) : ""}`);
+    if (spec.live) {
+      const line = `${source} → ${cmd}${Object.keys(a).length ? " " + JSON.stringify(a) : ""}`;
+      // A fader being dragged is 15 commands a second: one line a second (and the last one) is enough.
+      if (cmd === "level" || (cmd === "extra" && a.db !== undefined && a.live === undefined)) this.logSlow(`${source}:${cmd}:${String(a.who ?? a.extra)}`, line);
+      else this.ev.log(line);
+    }
     try {
       return this.exec(cmd as SoundCommand, a, source);
     } finally {
@@ -301,7 +317,9 @@ export class Engine {
           st.fader = level;
         }
         this.dirty.runtime = true;
-        this.ev.log(`${x.name} (In ${x.channel})${a.live !== undefined ? (st.muted ? " muted" : " live") : ""}${a.db !== undefined ? ` at ${st.fader ? levelToDb(st.fader).toFixed(1) + " dB" : "−∞"}` : ""}`);
+        const said = `${x.name} (In ${x.channel})${a.live !== undefined ? (st.muted ? " muted" : " live") : ""}${a.db !== undefined ? ` at ${st.fader ? levelToDb(st.fader).toFixed(1) + " dB" : "−∞"}` : ""}`;
+        if (a.live === undefined) this.logSlow(`extra:${x.id}`, said);
+        else this.ev.log(said);
         return { id: x.id, live: st.muted === undefined ? null : !st.muted, fader: st.fader ?? null };
       }
       case "level": {
@@ -573,6 +591,7 @@ export class Engine {
         return this.detectMics();
       case "settings.desk": {
         const d = this.settings.desk;
+        const was = JSON.stringify([d.host, d.port, d.baseChannel, d.mode]);
         if (a.host !== undefined) d.host = s(a, "host").trim();
         if (a.port !== undefined) d.port = Math.round(n(a, "port", 1, 65535));
         if (a.baseChannel !== undefined) d.baseChannel = Math.round(n(a, "baseChannel", 1, 12));
@@ -580,12 +599,17 @@ export class Engine {
           if (a.mode !== "desk" && a.mode !== "dry") throw new UserError("mode must be desk or dry");
           d.mode = a.mode;
         }
+        // The same desk as before (the mode button pressed again): the link stays up, so what the desk
+        // reported must stay too. Forgetting it would leave every mic "unknown" until the next reconnect.
+        if (JSON.stringify([d.host, d.port, d.baseChannel, d.mode]) === was) return { ok: true };
         this.rt.channels = {};
         this.rt.sends = {};
         this.rt.desk.host = d.host;
         this.rt.desk.port = d.port;
         // Another desk (or dry run): what was written to the old one is not sent again to this one.
         this.recent.clear();
+        this.recentSends.clear();
+        this.pendingSends.clear();
         this.desk.configure(d);
         if (d.mode === "dry") this.seedDry();
         this.dirty.settings = true;
@@ -815,6 +839,7 @@ export class Engine {
   }
   private touch() {
     this.show.updatedAt = Date.now();
+    this.watchedSet = null;
     this.dirty.show = true;
     return { ok: true };
   }
@@ -1040,7 +1065,39 @@ export class Engine {
   /** Callers mark the runtime dirty (a fade only now and then, see tickFades). */
   private writeSend(from: DliveChannel, to: DliveChannel, level: number) {
     const key = sendKey(from, to);
-    if (this.settings.desk.mode === "dry" || this.desk.write(dliveSendLevel(this.desk.n, from, to, level))) this.rt.sends[key] = level;
+    if (this.settings.desk.mode === "dry") {
+      this.rt.sends[key] = level;
+    } else if (this.desk.write(dliveSendLevel(this.desk.n, from, to, level))) {
+      this.rt.sends[key] = level;
+      this.pendingSends.delete(key);
+      this.recentSends.set(key, { from, to, level, at: Date.now() });
+    } else if (!this.desk.readOnly) {
+      // The link is down: the last level wanted goes out when it is back (see onDeskConnected).
+      this.pendingSends.set(key, { from, to, level });
+    }
+  }
+
+  /** A log line for something that repeats many times a second: at most one a second per key, and the last one. */
+  private logSlow(key: string, msg: string) {
+    const now = Date.now();
+    if (this.slowLogs.size > 200) {
+      for (const e of this.slowLogs.values()) if (e.timer) clearTimeout(e.timer);
+      this.slowLogs.clear();
+    }
+    const e = this.slowLogs.get(key);
+    if (!e || (!e.timer && now - e.at >= 1000)) {
+      this.slowLogs.set(key, { at: now, msg: null, timer: null });
+      this.ev.log(msg);
+      return;
+    }
+    e.msg = msg;
+    e.timer ??= setTimeout(() => {
+      e.timer = null;
+      e.at = Date.now();
+      if (e.msg) this.ev.log(e.msg);
+      e.msg = null;
+    }, Math.max(0, Math.min(1000, e.at + 1000 - now)));
+    e.timer.unref?.();
   }
 
   // ---------------------------------------------------------------- the desk
@@ -1071,6 +1128,9 @@ export class Engine {
     }
     this.recent.clear();
     if (again.length) this.ev.log(`desk link lost: the last mic changes (${again.join(", ")}) go out again when it is back, in case they did not arrive`);
+    // The same for effect send levels written in that time (a fade that was running keeps overwriting its own).
+    for (const [key, w] of this.recentSends) if (w.at >= since && !this.pendingSends.has(key)) this.pendingSends.set(key, { from: w.from, to: w.to, level: w.level });
+    this.recentSends.clear();
   }
 
   private onDeskConnected() {
@@ -1078,6 +1138,13 @@ export class Engine {
     for (const [mic, muted] of [...this.pending]) {
       this.ev.log(`desk back: sending mic ${mic} ${muted ? "mute" : "unmute"} from while it was away`);
       this.setMute(mic, muted);
+    }
+    // Effect sends that could not be written while it was away (an effect cleared, a fade's last step).
+    const waiting = [...this.pendingSends.values()];
+    if (waiting.length) {
+      this.ev.log(`desk back: sending ${waiting.length} effect send level${waiting.length === 1 ? "" : "s"} from while it was away`);
+      this.pendingSends.clear();
+      for (const w of waiting) this.writeSend(w.from, w.to, w.level);
     }
     for (const [mic, f] of Object.entries(this.rt.fx)) {
       const from = micInput(this.show, Number(mic));
@@ -1156,12 +1223,23 @@ export class Engine {
       this.ev.log(`desk recalled scene ${e.scene}`);
       return;
     }
+    // The desk reports every change on every channel, and during a show someone rides its faders all the
+    // time. Only the channels this app shows or uses are news: the rest must not reach the screens (a whole
+    // state patch each), the recorder or the disk.
+    const w = this.watched();
     if (e.type === "send") {
+      if (!w.mics.has(chKey(e.from))) return;
       const key = sendKey(e.from, e.to);
       // Our own fade owns this send for now; the desk's report of an older step is not news.
       if (!this.fades.has(key)) this.rt.sends[key] = e.level;
     } else {
-      const st = (this.rt.channels[chKey(e.channel)] ??= {});
+      const key = chKey(e.channel);
+      if (!w.all.has(key)) {
+        // Names of the other inputs are kept for "Detect from desk" (it tells the screens itself).
+        if (e.type === "name" && e.channel.kind === "input") (this.rt.channels[key] ??= {}).name = e.name;
+        return;
+      }
+      const st = (this.rt.channels[key] ??= {});
       if (e.type === "mute") st.muted = e.muted;
       else if (e.type === "name") st.name = e.name;
       else if (e.type === "fader") st.fader = e.level;
@@ -1169,6 +1247,21 @@ export class Engine {
     }
     this.dirty.runtime = true;
     this.queueFlush();
+  }
+
+  /**
+   * The desk channels that matter here: the mics' and extras' inputs and what the effect presets send to and
+   * watch (`all`), and the mics' inputs alone (`mics`, whose sends are the effects). Worked out again only
+   * when the show changed; anything that starts using a channel asks the desk for it (askMics, askPreset).
+   */
+  private watched() {
+    const c = this.watchedSet;
+    if (c && c.show === this.show && c.at === this.show.updatedAt) return c;
+    const mics = new Set(this.show.mics.map((m) => `input:${m.channel}`));
+    const all = new Set(mics);
+    for (const x of this.show.extras) all.add(`input:${x.channel}`);
+    for (const p of this.show.presets) for (const ch of presetChannels(p)) all.add(chKey(ch));
+    return (this.watchedSet = { show: this.show, at: this.show.updatedAt, all, mics });
   }
 
   /** Dry run: the app plays the desk, every mic starts muted and named after its channel. */
@@ -1329,7 +1422,12 @@ export class Engine {
     this.liveTimer = setTimeout(() => {
       this.liveTimer = null;
       try {
-        saveLive({ activeSceneId: this.rt.activeSceneId, nextSceneId: this.rt.nextSceneId, nextPinned: this.rt.nextPinned, cue: this.rt.cue, fx: this.rt.fx, bases: this.bases, savedAt: Date.now() });
+        // Most runtime changes (a mute, a level from the desk) change nothing that is kept: no write then.
+        const keep = { activeSceneId: this.rt.activeSceneId, nextSceneId: this.rt.nextSceneId, nextPinned: this.rt.nextPinned, cue: this.rt.cue, fx: this.rt.fx, bases: this.bases };
+        const json = JSON.stringify(keep);
+        if (json === this.lastLiveJson) return;
+        saveLive({ ...keep, savedAt: Date.now() });
+        this.lastLiveJson = json;
       } catch {
         /* next change tries again */
       }
@@ -1340,7 +1438,7 @@ export class Engine {
   async shutdown() {
     this.audio.stop();
     this.shader.stop();
-    const leaving = this.rec.recording ? this.rec.stop("interrupted") : Promise.resolve();
+    const leaving = this.rec.recording ? this.rec.stop("left") : Promise.resolve();
     if (this.saveTimer) {
       clearTimeout(this.saveTimer);
       this.saveNow();

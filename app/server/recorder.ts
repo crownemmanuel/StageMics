@@ -17,8 +17,8 @@
 // track is sample-aligned; after the input restarts, the new run is placed by the wall clock.
 
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync } from "node:fs";
-import { mkdir, open, readFile, rename, stat, statfs, writeFile, type FileHandle } from "node:fs/promises";
+import { existsSync, mkdirSync } from "node:fs";
+import { mkdir, open, readFile, readdir, rename, stat, statfs, writeFile, type FileHandle } from "node:fs/promises";
 import { homedir, platform } from "node:os";
 import { join, resolve, sep } from "node:path";
 import { UserError } from "./errors.ts";
@@ -45,6 +45,12 @@ const SYNC_EVERY = 3; // checkpoints
 const DISK_MS = 10000;
 const LOW_DISK = 4 * 1024 ** 3;
 const SLOW_DISK = 32 * 1024 ** 2;
+/**
+ * This much audio waiting for the disk (about two and a half minutes of twelve mics) means the disk has stopped
+ * taking data. The recording is closed then: what waits is held in memory, and the mics must never go down
+ * with the recorder.
+ */
+const MAX_BACKLOG = 256 * 1024 ** 2;
 const FADE_S = 0.01;
 
 const safeName = (s: string) => s.replace(/[\\/:*?"<>|\u0000-\u001f]/g, "_").replace(/\s+/g, " ").trim().slice(0, 80) || "Untitled";
@@ -224,6 +230,8 @@ export class Recorder {
   private saveChain: Promise<void> = Promise.resolve();
   private lastStatus = "";
   private failing = false;
+  /** Segment file names in use in this recording (lower case), so making one never has to ask the disk. */
+  private taken = new Set<string>();
   private host: RecHost;
 
   constructor(host: RecHost) {
@@ -245,7 +253,7 @@ export class Recorder {
   async init() {
     let dirs: string[] = [];
     try {
-      dirs = readdirSync(this.folder());
+      dirs = await readdir(this.folder());
     } catch {
       return;
     }
@@ -262,7 +270,11 @@ export class Recorder {
         this.host.log(`recorder: could not repair ${dir}: ${e instanceof Error ? e.message : e}`);
       }
     }
-    if (newest && Date.now() - newest.s.updatedAt < RESUME_WITHIN_MS && this.host.settings().audio.source !== "off") this.resume(newest.dir, newest.s);
+    if (newest && Date.now() - newest.s.updatedAt < RESUME_WITHIN_MS && this.host.settings().audio.source !== "off") {
+      // A crash just after a segment was created and before session.json said so leaves its file: never reuse a name.
+      const files = await readdir(join(newest.dir, "segments")).catch(() => [] as string[]);
+      this.resume(newest.dir, newest.s, files);
+    }
     this.status();
   }
 
@@ -290,7 +302,8 @@ export class Recorder {
     await writeJsonAtomic(join(dir, SESSION_FILE), s);
   }
 
-  private resume(dir: string, s: RecSession) {
+  private resume(dir: string, s: RecSession, files: string[]) {
+    this.taken = new Set(files.map((f) => f.toLowerCase()));
     s.state = "recording";
     s.stoppedAt = null;
     this.session = s;
@@ -326,6 +339,7 @@ export class Recorder {
       preRollMs: settings.recorder.preRollMs, postRollMs: settings.recorder.postRollMs,
     };
     this.dir = dir;
+    this.taken = new Set();
     this.lastEnd.clear();
     this.curScene = null;
     this.curCue = "";
@@ -343,8 +357,11 @@ export class Recorder {
     return { id, folder: dir, audio: this.inRun };
   }
 
-  /** Stop (the operator) or leave (the app is stopping: the recording carries on after the restart). */
-  async stop(why: "stopped" | "interrupted" = "stopped") {
+  /**
+   * Stop (the operator), close after a failure ("interrupted"), or leave: the app is quitting, and the
+   * recording carries on at the next start like after a crash, so on disk it is still "recording".
+   */
+  async stop(why: "stopped" | "interrupted" | "left" = "stopped") {
     const s = this.session;
     if (!s) return { stopped: null };
     const dir = this.dir;
@@ -352,8 +369,8 @@ export class Recorder {
     const last = s.scenes.at(-1);
     if (last && last.end === null) last.end = this.pos;
     if (this.inRun) s.length = Math.max(s.length, this.pos);
-    s.state = why;
-    s.stoppedAt = Date.now();
+    s.state = why === "left" ? "recording" : why;
+    s.stoppedAt = why === "left" ? null : Date.now();
     s.updatedAt = Date.now();
     this.session = null;
     this.inRun = false;
@@ -362,7 +379,7 @@ export class Recorder {
     await Promise.allSettled([...this.closing]);
     await this.save(dir, s);
     const sec = s.rate ? s.length / s.rate : 0;
-    this.host.log(`recorder: ${why === "stopped" ? "stopped" : "left for the restart"} “${s.name}” · ${fmtDur(sec)} · ${s.segments.length} segments`);
+    this.host.log(`recorder: ${why === "stopped" ? "stopped" : why === "left" ? "left for the restart" : "closed"} “${s.name}” · ${fmtDur(sec)} · ${s.segments.length} segments`);
     this.status();
     return { stopped: s.id, folder: dir, seconds: Math.round(sec), tracks: Object.keys(s.tracks).length, segments: s.segments.length };
   }
@@ -552,11 +569,13 @@ export class Recorder {
     s.tracks[want.track] = want.info;
     let id: number;
     let file: string;
-    // A crash just after a segment was created and before session.json said so leaves its file: never reuse the name.
+    // Never a name that is on disk already (see resume). From memory, not by asking the disk: this runs on
+    // every unmute, and a disk that hangs must not hold up the mics.
     do {
       id = s.nextSegment++;
       file = safeName(`${pad(id, 4)} ${want.info.name}${want.mic != null && want.info.kind === "character" ? ` (mic ${want.mic})` : ""}`) + ".wav";
-    } while (existsSync(join(this.dir, "segments", file)));
+    } while (this.taken.has(file.toLowerCase()));
+    this.taken.add(file.toLowerCase());
     const meta: RecSegment = { id, file, track: want.track, mic: want.mic, dante: want.dante, start, length: 0, open: true, scene: this.curScene };
     const w = new SegmentFile(
       join(this.dir, "segments", file),
@@ -605,11 +624,14 @@ export class Recorder {
     this.failing = true;
     this.host.log(`recorder: ${msg}: recording stopped`);
     this.st.error = msg;
-    void this.stop("interrupted").then(() => {
+    const closed = this.stop("interrupted").then(() => {
       this.failing = false;
       this.st.error = msg;
       this.status();
     });
+    // Say so now: closing the files can take as long as the disk does.
+    this.status();
+    void closed;
   }
 
   // ---------------------------------------------------------------- bookkeeping
@@ -623,6 +645,8 @@ export class Recorder {
       setInterval(() => {
         const s = this.session;
         if (!s) return;
+        const backlog = [...this.segs.values()].reduce((a, x) => a + x.file.backlog, 0);
+        if (backlog > MAX_BACKLOG) return this.fail(`the recording disk stopped taking data (${Math.round(backlog / 1024 ** 2)} MB waiting)`);
         for (const seg of this.segs.values()) {
           seg.file.checkpoint();
           seg.meta.length = seg.file.flushed;
@@ -721,7 +745,7 @@ export class Recorder {
   async sessions() {
     let dirs: string[] = [];
     try {
-      dirs = readdirSync(this.folder());
+      dirs = await readdir(this.folder());
     } catch {
       return [];
     }
