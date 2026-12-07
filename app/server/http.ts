@@ -87,7 +87,7 @@ export function startHttp(engine: Engine, port: number, logBook: LogBook, log: (
       await route(req, res);
     } catch (e) {
       log(`http ${req.method} ${req.url}: ${e instanceof Error ? e.message : e}`);
-      if (!res.headersSent) json(res, 500, { ok: false, error: "internal error" });
+      if (!res.headersSent) json(res, e instanceof UserError ? 400 : 500, { ok: false, error: e instanceof UserError ? e.message : "internal error" });
       else res.end();
     }
   });
@@ -115,8 +115,15 @@ export function startHttp(engine: Engine, port: number, logBook: LogBook, log: (
       }
       const photo = /^\/api\/photo\/([\w-]+)$/.exec(path);
       if (photo && req.method === "POST") return uploadPhoto(req, res, photo[1]);
+      // A show file can carry photos: bigger than a command, so it has its own upload (the file's text as the body).
+      if (path === "/api/show/import" && req.method === "POST") {
+        const body = (await readJson(req, 64_000_000)) as { json?: string; dryRun?: boolean; desk?: boolean } | null;
+        if (typeof body?.json !== "string") return json(res, 400, { ok: false, error: "json (the show file's text) is required" });
+        const r = await runCmd("show.import", { json: body.json, dryRun: body.dryRun === true, desk: body.desk === true }, "ui");
+        return json(res, r.ok ? 200 : 400, r);
+      }
       if (req.method === "POST") {
-        const body = (await readJson(req, 1_000_000)) as { cmd?: string; args?: Record<string, unknown> } | null;
+        const body = (await readJson(req, 16_000_000)) as { cmd?: string; args?: Record<string, unknown> } | null;
         const cmd = path === "/api/cmd" ? body?.cmd ?? "" : decodeURIComponent(path.slice(5));
         const args = path === "/api/cmd" ? body?.args ?? {} : ((body ?? {}) as Record<string, unknown>);
         const source: Source = req.headers["x-sound-source"] === "mcp" ? "mcp" : "api";
@@ -168,7 +175,7 @@ export function startHttp(engine: Engine, port: number, logBook: LogBook, log: (
 
   // ---------------------------------------------------------------- WebSocket
 
-  const wss = new WebSocketServer({ noServer: true, maxPayload: 2_000_000 });
+  const wss = new WebSocketServer({ noServer: true, maxPayload: 16_000_000 });
   const clients = new Map<WebSocket, Role>();
 
   server.on("upgrade", (req, socket, head) => {
@@ -355,12 +362,11 @@ function readJson(req: IncomingMessage, limit: number): Promise<unknown> {
     let size = 0;
     req.on("data", (c: Buffer) => {
       size += c.length;
-      if (size > limit) {
-        fail(new UserError("request too large"));
-        req.destroy();
-      } else chunks.push(c);
+      // Too large: keep reading (and dropping) so the caller gets an answer instead of a cut connection.
+      if (size <= limit) chunks.push(c);
     });
     req.on("end", () => {
+      if (size > limit) return fail(new UserError(`request too large (${Math.round(size / 1e6)} MB, the limit is ${Math.round(limit / 1e6)} MB)`));
       if (!chunks.length) return ok(null);
       try {
         ok(JSON.parse(Buffer.concat(chunks).toString("utf8")));

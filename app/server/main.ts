@@ -23,7 +23,7 @@ import { DATA_DIR, loadSettings, loadShow } from "./store.ts";
 import { openAppWindow } from "./window.ts";
 
 const HTTP_PORT = Number(process.env.SOUND_HTTP_PORT) || SOUND_HTTP_PORT;
-/** --osc-port / SOUND_OSC_PORT win (tests); otherwise Build → Settings → Network control decides. */
+/** --osc-port / SOUND_OSC_PORT win (tests); otherwise Settings → General → Network control decides. */
 const OSC_PORT_FIXED = Number(process.env.SOUND_OSC_PORT) || null;
 const READONLY_DESK = process.env.SOUND_DESK_READONLY === "1";
 const VERSION = process.env.SOUND_APP_VERSION || (() => {

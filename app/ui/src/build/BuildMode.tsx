@@ -1,16 +1,16 @@
 // Build mode: who is in each scene, the cue grid (rows = cues, columns = cast), and the library pages
-// (characters, effect presets, desk mics, backstage sync, settings).
+// (characters, effect presets, Dante audio). Desk, Backstage and the general settings are on the Settings screen.
 
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { castWithMics, charById, micClashes, presetById, visibleScenes } from "../../../server/logic.ts";
 import { FX_AMOUNTS, type Cue, type SoundScene, type SoundShow } from "../../../server/model.ts";
 import { cmd, useOp } from "../lib/store.ts";
-import { ask, Avatar, Icon, SectionLabel, cx, fmtTime, type IconName } from "../lib/ui.tsx";
+import { ask, Avatar, Icon, SectionLabel, SideList, cx, fmtTime, type IconName } from "../lib/ui.tsx";
 import { DantePage } from "./DantePage.tsx";
-import { BackstagePage, CharactersPage, DeskPage, ImportDialog, PresetsPage, SettingsPage } from "./Library.tsx";
+import { CharactersPage, ImportDialog, PresetsPage } from "./Library.tsx";
 
-type Page = { kind: "scene"; id: string } | { kind: "characters" | "presets" | "desk" | "dante" | "backstage" | "settings" };
-const LIB_PAGES = ["characters", "presets", "desk", "dante", "backstage", "settings"];
+type Page = { kind: "scene"; id: string } | { kind: "characters" | "presets" | "dante" };
+const LIB_PAGES = ["characters", "presets", "dante"];
 
 export function BuildMode() {
   const show = useOp((s) => s.show)!;
@@ -34,14 +34,11 @@ export function BuildMode() {
   const lib: { kind: Page["kind"]; icon: IconName; label: string }[] = [
     { kind: "characters", icon: "people", label: "Characters" },
     { kind: "presets", icon: "sparkle", label: "Effect presets" },
-    { kind: "desk", icon: "desk", label: "Desk mics" },
     { kind: "dante", icon: "wave", label: "Dante audio" },
-    { kind: "backstage", icon: "phone", label: "Backstage" },
-    { kind: "settings", icon: "gear", label: "Settings" },
   ];
   return (
     <div className="flex min-h-0 flex-1 flex-wrap">
-      <aside aria-label="Scenes" className="scroll-thin flex max-h-[calc(100vh-86px)] max-w-[300px] flex-[1_1_260px] flex-col gap-1.5 overflow-y-auto border-r border-line px-3.5 py-5">
+      <SideList name="scenes" label="Scenes">
         <button type="button" onClick={() => setImporting(true)} className="mb-3 inline-flex items-center gap-2 rounded-[14px] border-2 border-line bg-panel px-4 py-2.5 text-[15px] font-extrabold text-soft">
           <Icon name="sync" size={16} />
           Import scenes from LiveStage
@@ -65,15 +62,12 @@ export function BuildMode() {
             {l.label}
           </button>
         ))}
-      </aside>
+      </SideList>
       <main className="flex min-w-0 flex-[999_1_560px] flex-col gap-7 px-7 pt-6 pb-8">
         {page.kind === "scene" && (scene ? <SceneEditor key={scene.id} show={show} scene={scene} /> : <NoScenes onImport={() => setImporting(true)} />)}
         {page.kind === "characters" && <CharactersPage />}
         {page.kind === "presets" && <PresetsPage />}
-        {page.kind === "desk" && <DeskPage />}
         {page.kind === "dante" && <DantePage />}
-        {page.kind === "backstage" && <BackstagePage />}
-        {page.kind === "settings" && <SettingsPage onImport={() => setImporting(true)} />}
       </main>
       {importing && <ImportDialog onClose={() => setImporting(false)} />}
     </div>

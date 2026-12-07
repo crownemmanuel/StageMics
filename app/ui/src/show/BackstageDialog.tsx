@@ -27,7 +27,7 @@ export function BackstageQr({ big = false }: { big?: boolean }) {
           </a>
         </div>
       ) : (
-        <div className="rounded-2xl bg-amber-bg p-4 text-[15px] font-extrabold text-amber-text">Cloud sync needs the Firebase keys: Build → Backstage.</div>
+        <div className="rounded-2xl bg-amber-bg p-4 text-[15px] font-extrabold text-amber-text">Cloud sync needs the Firebase keys: Settings → Backstage.</div>
       )}
       {!cloud && rt.lan.length > 1 && (
         <label className="flex items-center gap-3 text-sm font-extrabold text-muted">
@@ -45,7 +45,7 @@ export function BackstageQr({ big = false }: { big?: boolean }) {
       {cloud && (
         <div className="text-sm font-extrabold text-muted">
           {rt.cloud.status === "live" ? "Connected to the cloud." : rt.cloud.status === "connecting" ? "Connecting to the cloud…" : rt.cloud.error ?? "Cloud sync is off."}
-          {links?.cloud && !links.hosted && " The backstage page is not hosted yet, so this link uses this computer (set the hosted URL in Build → Backstage)."}
+          {links?.cloud && !links.hosted && " The backstage page is not hosted yet, so this link uses this computer (set the hosted URL in Settings → Backstage)."}
         </div>
       )}
     </div>

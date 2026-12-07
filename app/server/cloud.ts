@@ -80,7 +80,7 @@ export class CloudSync {
     this.cfgKey = key;
     this.stop();
     if (on) void this.start();
-    else this.engine.setCloudStatus(this.engine.settings.sync.mode === "cloud" ? "error" : "off", this.engine.settings.sync.mode === "cloud" ? "Enter the Firebase keys in Build → Backstage" : null);
+    else this.engine.setCloudStatus(this.engine.settings.sync.mode === "cloud" ? "error" : "off", this.engine.settings.sync.mode === "cloud" ? "Enter the Firebase keys in Settings → Backstage" : null);
   }
 
   stop() {

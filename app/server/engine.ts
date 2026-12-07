@@ -9,9 +9,12 @@
 // says is live and never write to the desk. The recorder follows every change after it is applied (flush).
 // So does the Shader link (shader.ts), which sends scene starts and ends to Shader's video recorder.
 
+import { spawn } from "node:child_process";
+import { mkdirSync, readFileSync } from "node:fs";
 import { dliveFader, dliveGetFader, dliveGetMute, dliveGetName, dliveGetSendLevel, dliveMute, dliveSendLevel, dbToLevel, levelToDb, type DliveChannel, type DliveEvent } from "../../shared/dlive.ts";
 import { AudioInput, listDevices } from "./audio.ts";
 import { DeskLink } from "./desk.ts";
+import { testDesk } from "./deskTest.ts";
 import { UserError } from "./errors.ts";
 import {
   assignMic, backstageView, castWithMics, charById, cueTargets, detectMicsFromNames, effectiveMic, effectiveMics, micLive, micSig, nextSceneFor, sceneCheckState, presetById, presetChannels, resolvePreset, resolveScene, resolveWho, sceneById, sendDb, visibleScenes,
@@ -22,6 +25,7 @@ import {
 } from "./model.ts";
 import { Recorder } from "./recorder.ts";
 import { ShaderLink } from "./shader.ts";
+import { DEFAULT_SHOWS_FOLDER, backupShow, buildShowFile, parseShowFile, placePhotos, summarize, writeShowFile } from "./showfile.ts";
 import { SOUND_COMMANDS, type SoundCommand } from "./spec.ts";
 import { loadLive, saveLive, saveSettings, saveShow, type LiveFile } from "./store.ts";
 
@@ -344,8 +348,50 @@ export class Engine {
       case "desk.refresh":
         this.askDesk();
         return { ok: true };
+      case "desk.test": {
+        // Only opens and closes a TCP connection: no bytes reach the desk, so it is fine in dry run.
+        const host = s(a, "host", false).trim() || this.settings.desk.host;
+        const port = a.port === undefined || a.port === null || a.port === "" ? this.settings.desk.port : Math.round(n(a, "port", 1, 65535));
+        return testDesk(host, port);
+      }
 
       // ---- building
+      case "show.export": {
+        const r = writeShowFile(buildShowFile(this.show, this.settings, this.rt.appVersion), s(a, "folder", false) || undefined);
+        this.ev.log(`show exported to ${r.path}`);
+        return { ...r, name: this.show.name, scenes: this.show.scenes.length, characters: this.show.characters.length };
+      }
+      case "show.import": {
+        let text: string;
+        if (typeof a.json === "string") text = a.json;
+        else if (typeof a.path === "string" && a.path) {
+          try {
+            text = readFileSync(a.path, "utf8");
+          } catch (e) {
+            throw new UserError(`Cannot read ${a.path}: ${e instanceof Error ? e.message : e}`);
+          }
+        } else throw new UserError("json or path is required");
+        const p = parseShowFile(text);
+        const summary = summarize(p);
+        if (a.dryRun === true) return { dryRun: true, ...summary };
+        if (this.rec.recording) throw new UserError("Stop the recording before opening another show");
+        if (this.activeScene()) throw new UserError("End the live scene before opening another show");
+        const backup = backupShow(this.show);
+        placePhotos(p);
+        this.replaceShow(p.show);
+        // The desk's address only when asked, and always in dry run: opening a show never reaches a desk.
+        if (a.desk === true && p.desk) this.exec("settings.desk", { host: p.desk.host, port: p.desk.port, baseChannel: p.desk.baseChannel, mode: "dry" }, source);
+        this.ev.log(`opened show “${p.show.name}” (${summary.from}); the previous show is kept in ${backup}`);
+        return { ...summary, backup, deskApplied: a.desk === true && !!p.desk };
+      }
+      case "show.reveal": {
+        const dir = DEFAULT_SHOWS_FOLDER;
+        mkdirSync(dir, { recursive: true });
+        const child = spawn(process.platform === "darwin" ? "open" : process.platform === "win32" ? "explorer" : "xdg-open", [dir], { detached: true, stdio: "ignore" });
+        child.on("error", (e) => this.ev.log(`cannot open ${dir}: ${e.message}`));
+        child.unref();
+        return { folder: dir };
+      }
       case "show.rename":
         this.show.name = s(a, "name").slice(0, 80);
         return this.touch();
@@ -727,7 +773,7 @@ export class Engine {
       case "shader.status":
         return this.shader.status();
       case "shader.mark": {
-        if (!this.settings.shader.enabled) throw new UserError("The Shader link is off (Build → Settings → Shader video recorder)");
+        if (!this.settings.shader.enabled) throw new UserError("The Shader link is off (Settings → General → Shader video recorder)");
         return this.shader.marker(s(a, "label", false));
       }
       case "shader.retry":

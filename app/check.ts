@@ -11,7 +11,7 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { createSocket } from "node:dgram";
 import { closeSync, existsSync, mkdtempSync, openSync, readdirSync, readFileSync, readSync, rmSync, writeFileSync } from "node:fs";
-import { Socket } from "node:net";
+import { createServer, Socket, type AddressInfo } from "node:net";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -370,6 +370,44 @@ try {
     ok("dry run against this computer's LiveStage show", real.ok, real.ok ? `${real.result.added.length} scenes would be added` : real.error);
   }
 
+  // ---- Test connection (desk.test): a plain TCP open/close, nothing sent
+  const t1 = await api("desk.test", {});
+  ok("desk.test: the pretend desk is reachable, with ms and this computer's addresses", t1.ok && t1.result.reachable === true && typeof t1.result.ms === "number" && t1.result.host === "127.0.0.1" && Array.isArray(t1.result.addresses), JSON.stringify(t1.result ?? t1.error));
+  const probeBytes: number[] = [];
+  const probe = createServer((c) => c.on("data", (d) => probeBytes.push(d.length)));
+  await new Promise<void>((r) => probe.listen(0, "127.0.0.1", r));
+  const probePort = (probe.address() as AddressInfo).port;
+  const t2 = await api("desk.test", { host: "127.0.0.1", port: probePort });
+  await sleep(200);
+  ok("… sends no bytes at all", t2.ok && t2.result.reachable === true && probeBytes.length === 0, JSON.stringify({ result: t2.result?.message, bytes: probeBytes }));
+  await new Promise((r) => probe.close(r));
+  const t3 = await api("desk.test", { host: "127.0.0.1", port: probePort });
+  ok("… a closed port: not reachable (refused)", t3.ok && t3.result.reachable === false && t3.result.reason === "refused", JSON.stringify(t3.result ?? t3.error));
+
+  // ---- show files: export the whole show (with a photo) and open it again
+  const png = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+  await fetch(`http://127.0.0.1:${HTTP}/api/photo/ch_mary`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ data: png, thumb: png }) });
+  const shows = join(data, "shows");
+  const sx = await api("show.export", { folder: shows });
+  const sfile = sx.ok ? JSON.parse(readFileSync(sx.result.path, "utf8")) : null;
+  ok("export the show file", sx.ok && sfile?.format === "stagemics.show" && sfile.show.scenes.length === sx.result.scenes && Object.keys(sfile.photos).length === 1 && sfile.desk?.port === DESK_PORT, JSON.stringify(sx.error ?? sx.result));
+  const scenesBefore = (await api("scenes.list")).result.length;
+  await api("show.rename", { name: "Changed after export" });
+  await api("scene.add", { name: "Extra scene" });
+  const dry = await api("show.import", { path: sx.result.path, dryRun: true });
+  ok("… a dry run says what is in it", dry.ok && dry.result.dryRun && dry.result.characters === sfile.show.characters.length && dry.result.photos === 1, JSON.stringify(dry.result ?? dry.error));
+  await api("scene.activate", { scene: "scene_c" });
+  const refused = await api("show.import", { path: sx.result.path });
+  ok("… refused while a scene is live", !refused.ok && /End the live scene/.test(refused.error ?? ""));
+  await api("scene.end");
+  const opened = await fetch(`http://127.0.0.1:${HTTP}/api/show/import`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ json: readFileSync(sx.result.path, "utf8") }) }).then((r) => r.json()) as { ok: boolean; result?: { backup: string }; error?: string };
+  const st2 = (await (await fetch(`http://127.0.0.1:${HTTP}/api/state`)).json()) as any;
+  const maryC = st2.show.characters.find((c: any) => c.id === "ch_mary");
+  ok("… opened again: the show as exported (name, scenes, Mary's photo), the old one backed up", opened.ok && st2.show.name === sfile.show.name && (await api("scenes.list")).result.length === scenesBefore && !!maryC?.photo && existsSync(join(data, "photos", maryC.photo)) && existsSync(opened.result!.backup), JSON.stringify(opened.error ?? ""));
+  ok("… the desk link was not touched", (await status()).desk.status === "connected" && st2.settings.desk.mode === "desk");
+  const lsFile = await api("show.import", { json: JSON.stringify({ scenes: [{ id: "x", name: "y" }] }) });
+  ok("… a LiveStage file is pointed to the LiveStage import", !lsFile.ok && /LiveStage/.test(lsFile.error ?? ""));
+
   // ---- Shader's video recorder gets every scene start and end
   fake = new FakeShader({ key: "check-key" });
   await fake.listen(SHADER);
@@ -420,11 +458,13 @@ try {
   const env = Object.fromEntries(Object.entries({ ...process.env, SOUND_HTTP_PORT: String(HTTP) }).filter((e): e is [string, string] => typeof e[1] === "string"));
   await client.connect(new StdioClientTransport({ command: process.execPath, args: [join(here, "mcp.ts")], env, stderr: "ignore" }));
   const { tools } = await client.listTools();
-  ok("MCP tools", ["status", "list_scenes", "activate_scene", "cue_go", "next_cue", "end_scene", "mic", "fx", "panic", "recorder_status", "start_recording", "stop_recording", "export_recording", "video_recorder_status", "mark_video"].every((n) => tools.some((t) => t.name === n)), tools.map((t) => t.name).join(", "));
+  ok("MCP tools", ["status", "list_scenes", "activate_scene", "cue_go", "next_cue", "end_scene", "mic", "fx", "panic", "recorder_status", "start_recording", "stop_recording", "export_recording", "video_recorder_status", "mark_video", "export_show", "import_show"].every((n) => tools.some((t) => t.name === n)), tools.map((t) => t.name).join(", "));
   ok("MCP marks stop_recording destructive, recorder_status read-only", !!tools.find((t) => t.name === "stop_recording")?.annotations?.destructiveHint && !!tools.find((t) => t.name === "recorder_status")?.annotations?.readOnlyHint);
   ok("MCP marks panic destructive and live", !!tools.find((t) => t.name === "panic")?.annotations?.destructiveHint && !!tools.find((t) => t.name === "panic")?.annotations?.openWorldHint);
   const st = (await client.callTool({ name: "status", arguments: {} })) as { content: { text: string }[]; isError?: boolean };
   ok("MCP status", !st.isError && JSON.parse(st.content[0].text).desk.status === "connected");
+  const dt = (await client.callTool({ name: "test_desk_connection", arguments: {} })) as { content: { text: string }[]; isError?: boolean };
+  ok("MCP test_desk_connection (read-only): the desk is reachable", !dt.isError && !!tools.find((t) => t.name === "test_desk_connection")?.annotations?.readOnlyHint && JSON.parse(dt.content[0].text).reachable === true);
   const mic = (await client.callTool({ name: "mic", arguments: { who: "Mary", live: false } })) as { isError?: boolean };
   ok("MCP mic Mary muted", !mic.isError && (await micLive(1)) === false);
   await client.close();

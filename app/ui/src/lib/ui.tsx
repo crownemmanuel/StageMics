@@ -182,3 +182,76 @@ export function AskDialog() {
     </div>
   );
 }
+
+// ---------------------------------------------------------------- resizable side list
+
+const SIDE_MIN = 200;
+const SIDE_MAX = 560;
+const sideMax = () => Math.max(SIDE_MIN, Math.min(SIDE_MAX, Math.round(window.innerWidth * 0.45)));
+function readWidth(key: string, dflt: number) {
+  try {
+    const v = Number(localStorage.getItem(`side:${key}`));
+    return v ? Math.max(SIDE_MIN, Math.min(sideMax(), v)) : dflt;
+  } catch {
+    return dflt;
+  }
+}
+
+/**
+ * A left-hand list (scenes) whose width the operator drags from its right edge. The width is remembered on
+ * this computer per `name`; double-click the edge for the default, or use the arrow keys on it.
+ */
+export function SideList({ name, label, dflt = 290, className, children }: { name: string; label: string; dflt?: number; className?: string; children: ReactNode }) {
+  const [width, setWidth] = useState(() => readWidth(name, dflt));
+  const keep = (w: number) => {
+    const v = Math.max(SIDE_MIN, Math.min(sideMax(), Math.round(w)));
+    setWidth(v);
+    try {
+      localStorage.setItem(`side:${name}`, String(v));
+    } catch {
+      /* not remembered: fine */
+    }
+  };
+  const drag = (e: React.PointerEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    const x0 = e.clientX;
+    const w0 = width;
+    const el = e.currentTarget;
+    el.setPointerCapture(e.pointerId);
+    const move = (m: PointerEvent) => keep(w0 + m.clientX - x0);
+    const up = () => {
+      el.removeEventListener("pointermove", move);
+      el.removeEventListener("pointerup", up);
+      el.removeEventListener("pointercancel", up);
+    };
+    el.addEventListener("pointermove", move);
+    el.addEventListener("pointerup", up);
+    el.addEventListener("pointercancel", up);
+  };
+  return (
+    <div className="relative flex shrink-0" style={{ width }}>
+      <aside aria-label={label} className={cx("scroll-thin flex max-h-[calc(100vh-86px)] w-full flex-col gap-1.5 overflow-y-auto border-r border-line px-3.5 py-5", className)}>
+        {children}
+      </aside>
+      <div
+        role="separator"
+        aria-orientation="vertical"
+        aria-label={`Resize ${label.toLowerCase()}`}
+        aria-valuenow={width}
+        aria-valuemin={SIDE_MIN}
+        aria-valuemax={SIDE_MAX}
+        tabIndex={0}
+        title="Drag to resize · double-click for the default width"
+        onPointerDown={drag}
+        onDoubleClick={() => keep(dflt)}
+        onKeyDown={(e) => {
+          if (e.key === "ArrowLeft") keep(width - 20);
+          if (e.key === "ArrowRight") keep(width + 20);
+        }}
+        className="group absolute top-0 -right-1.5 z-10 flex h-full w-3 cursor-col-resize touch-none justify-center outline-none"
+      >
+        <span className="h-full w-[3px] rounded-full bg-transparent transition-colors group-hover:bg-line2 group-focus-visible:bg-lime group-active:bg-lime" />
+      </div>
+    </div>
+  );
+}

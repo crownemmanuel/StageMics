@@ -13,7 +13,7 @@ git push origin HEAD v0.2.0      builds Windows + macOS,              → Instal
 ## On the sound computer
 
 - A few seconds after the app starts, and every six hours after, it asks GitHub whether a newer version is published. It never downloads, installs or restarts on its own.
-- When there is one, an **Update 0.2.0** pill appears in the top bar. **Build → Settings → App → Check for updates…** opens the same dialog any time.
+- When there is one, an **Update 0.2.0** pill appears in the top bar. **Settings → General → App → Check for updates…** opens the same dialog any time.
 - **Install and restart** downloads the update, stops the mic service, installs and opens the new version. **It refuses while a scene is active**: end the scene first. The desk keeps every mic exactly as it is while the app restarts.
 - The show, settings and photos live in the data folder (`~/Library/Application Support/StageMics`, `%APPDATA%\StageMics`), which an update does not touch. Never change the identifier in `src-tauri/tauri.conf.json`.
 

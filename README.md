@@ -27,6 +27,7 @@ Out of the box it talks to the **Allen & Heath dLive**. Using a different desk? 
 - **Record the show**: one track per character, written only while their mic is live, so a muted actor is silence, and Mary stays on Mary's track when she changes packs between scenes.
 - **Export** for the video editor: one WAV per person as long as the whole show (or per scene), all starting together, with markers. Look at the Recorder tab any time to see it is still writing.
 - Crash-safe: it records in finished chunks, repairs what was being written if the computer stops, and carries on with the same recording when the app is back.
+- **Show files**: save the whole show (characters with photos, scenes, cues, effects, the mic table) as one file and open it on another computer.
 - **Scene markers in the video**: every scene start and end goes to Shader's camera recorder as a marker at the moment it happened, kept and retried until Shader has saved it.
 
 **Backstage mic check** (the crew's phones)
@@ -41,12 +42,19 @@ Out of the box it talks to the **Allen & Heath dLive**. Using a different desk? 
 
 ## Install
 
-Windows and macOS (Apple silicon): download the installer from [Releases](https://github.com/crownemmanuel/StageMics/releases). Installed copies update themselves (Build → Settings → Check for updates); an update never installs while a scene is active. Details: [docs/RELEASES.md](docs/RELEASES.md).
+Windows and macOS (Apple silicon): download the installer from [Releases](https://github.com/crownemmanuel/StageMics/releases). Installed copies update themselves (Settings → General → Check for updates); an update never installs while a scene is active. Details: [docs/RELEASES.md](docs/RELEASES.md).
 
 - **Windows**: the installer is not code-signed yet. If you see "Windows protected your PC", choose *More info → Run anyway*. Allow StageMics on private networks when Windows asks (phones and LiveStage reach it over the network).
 - **macOS**: not notarized yet. After dragging it to Applications, run `xattr -cr "/Applications/StageMics.app"` once.
 
-Then **Build → Desk**: the desk's network address, its MIDI channel, and choose **dLive desk** (until then it runs in *dry run* and sends nothing). For signal alerts and recording, **Build → Dante audio** (install Dante Virtual Soundcard first; see [docs/APP.md](docs/APP.md#dante-audio-and-the-recorder)).
+Then open **Settings** (the gear next to Build) → **Desk & mics**, or click the **dLive · dry run** pill in the top bar:
+
+1. Find the dLive's address: on the Surface press **MixRack → Config → Network** (factory default 192.168.1.70). Use the MixRack's address, not the Surface's (192.168.1.71).
+2. Give this computer a wired address in the same range, e.g. 192.168.1.50, mask 255.255.255.0.
+3. On the desk, Utility → Control → MIDI: MIDI over TCP, port 51325.
+4. Enter the MixRack address and MIDI channel, then choose **dLive desk**. Until then StageMics stays in *dry run* and sends nothing to the desk.
+
+For signal alerts and recording, **Build → Dante audio** (install Dante Virtual Soundcard first; see [docs/APP.md](docs/APP.md#dante-audio-and-the-recorder)).
 
 ## Make it work with your desk
 
@@ -94,13 +102,13 @@ SAFETY, for the whole task:
    use, and which inputs are music players.
 
 4. MAKE STAGEMICS SPEAK TO IT.
-   - If it is an Allen & Heath dLive: nothing to code. Fill Build → Desk (address, MIDI channel,
+   - If it is an Allen & Heath dLive: nothing to code. Fill Settings → Desk & mics (address, MIDI channel,
      mic ↔ input table, "Detect from desk"), the Music panel channels, and the effect presets
      (which FX sends make the voice effects), using what we found.
    - If it is another desk: add a driver for it next to shared/dlive.ts with the same abilities
      (build the bytes or messages for mute, fader, send level, name, and the read-only questions,
      and parse what the desk sends back into the same events), then make app/server/desk.ts and
-     app/server/engine.ts use the driver I choose in Build → Desk instead of calling the dLive
+     app/server/engine.ts use the driver I choose in Settings → Desk & mics instead of calling the dLive
      functions directly. Keep the dLive working. Add a pretend version of my desk next to
      scripts/fake-dlive.ts, and extend app/check.ts so `pnpm check` runs against it.
    - Follow AGENTS.md: one command handler, MCP tools kept working, show files keep loading.
@@ -129,7 +137,7 @@ The app ships an MCP server (`pnpm mcp`, tools for status, scenes, cues, mics, l
 pnpm install
 pnpm dev          # the desktop app (Tauri)
 pnpm serve        # the service only: http://localhost:1450
-pnpm fake-dlive   # a pretend dLive on 127.0.0.1:51325 (Build → Desk → address 127.0.0.1)
+pnpm fake-dlive   # a pretend dLive on 127.0.0.1:51325 (Settings → Desk & mics → address 127.0.0.1)
 pnpm fake-shader  # a pretend Shader video recorder on port 9202 (prints the scene markers it gets)
 pnpm check        # end-to-end test against its own pretend desk (and a test Dante signal)
 pnpm typecheck

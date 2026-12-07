@@ -6,13 +6,21 @@ import { panic, useOp } from "./lib/store.ts";
 import { AskDialog, Icon, Pill, cx, fmtClock } from "./lib/ui.tsx";
 import { RecorderMode } from "./recorder/RecorderMode.tsx";
 import { BackstageDialog } from "./show/BackstageDialog.tsx";
+import { SettingsMode } from "./settings/SettingsMode.tsx";
 import { ShowMode } from "./show/ShowMode.tsx";
 import { checkForUpdate, inDesktopApp, installUpdate, startUpdateChecks, useUpdater } from "./lib/updater.ts";
 
 startUpdateChecks();
 
-type Mode = "show" | "recorder" | "build";
-const readMode = (): Mode => (location.hash.startsWith("#build") ? "build" : location.hash.startsWith("#recorder") ? "recorder" : "show");
+type Mode = "show" | "recorder" | "build" | "settings";
+/** Old links (#build/desk, #build/backstage, #build/settings) open the same page on the Settings screen. */
+const LEGACY: Record<string, string> = { desk: "#settings/desk", backstage: "#settings/backstage", settings: "#settings" };
+const readMode = (): Mode => {
+  const old = location.hash.match(/^#build\/(desk|backstage|settings)\b/);
+  if (old) history.replaceState(null, "", LEGACY[old[1]]);
+  const h = location.hash;
+  return h.startsWith("#settings") ? "settings" : h.startsWith("#build") ? "build" : h.startsWith("#recorder") ? "recorder" : "show";
+};
 
 function App() {
   const [mode, setMode] = useState<Mode>(readMode);
@@ -43,7 +51,7 @@ function App() {
           <Icon name="warn" /> Not connected to the mic service: reconnecting… (MUTE ALL still tries)
         </div>
       )}
-      {ready ? mode === "show" ? <ShowMode drawer={drawer} setDrawer={setDrawer} /> : mode === "recorder" ? <RecorderMode /> : <BuildMode /> : <div className="p-10 text-xl font-extrabold text-muted">Connecting…</div>}
+      {ready ? mode === "show" ? <ShowMode drawer={drawer} setDrawer={setDrawer} /> : mode === "recorder" ? <RecorderMode /> : mode === "settings" ? <SettingsMode /> : <BuildMode /> : <div className="p-10 text-xl font-extrabold text-muted">Connecting…</div>}
       {qr && <BackstageDialog onClose={() => setQr(false)} />}
       {updates && <UpdateDialog onClose={() => setUpdates(false)} />}
       <AskDialog />
@@ -81,7 +89,9 @@ function TopBar({ mode, go, openDrawer, openQr, openUpdates }: { mode: Mode; go:
         <span className="text-[22px] font-black tracking-[0.5px]">StageMics</span>
       </div>
       <div className="flex flex-wrap gap-2">
-        <Pill color={deskColor} title={desk?.error ?? `${desk?.host}:${desk?.port}`}>{deskText}</Pill>
+        <button type="button" onClick={() => go("settings", "desk")} className="rounded-full" title={dry ? "Dry run: nothing is sent to the desk. Open Settings → Desk & mics to connect it." : `${desk ? `${desk.error ?? `${desk.host}:${desk.port}`} · ` : ""}Settings → Desk & mics`}>
+          <Pill color={deskColor}>{deskText}</Pill>
+        </button>
         <Pill color={lsColor} title={rt?.livestage.from ? `Last from ${rt.livestage.from}: ${rt.livestage.lastCommand}` : "Nothing from LiveStage yet"}>LiveStage</Pill>
         <button type="button" onClick={openQr} className="rounded-full" title={rt?.cloud.error ?? "Backstage mic check: show the QR code"}>
           <Pill color={syncColor}>{cloud ? "Cloud sync" : "Local sync"}</Pill>
@@ -96,7 +106,7 @@ function TopBar({ mode, go, openDrawer, openQr, openUpdates }: { mode: Mode; go:
           </button>
         )}
         {rt?.rec.state === "recording" && <RecPill onClick={() => go("recorder")} />}
-        {rt && settings?.shader.enabled && <VideoPill onClick={() => go("build", "settings")} />}
+        {rt && settings?.shader.enabled && <VideoPill onClick={() => go("settings", "general")} />}
         {up.phase === "available" && (
           <button type="button" onClick={openUpdates} className="rounded-full" title="A newer version of StageMics is published">
             <Pill color="#8FE3F5">Update {up.version}</Pill>
@@ -120,6 +130,9 @@ function TopBar({ mode, go, openDrawer, openQr, openUpdates }: { mode: Mode; go:
             {m === "show" ? "Show" : m === "recorder" ? "Recorder" : "Build"}
           </button>
         ))}
+        <button type="button" onClick={() => go("settings")} aria-label="Settings" title="Settings" className={cx("inline-flex items-center justify-center rounded-full px-3.5 py-2.5", mode === "settings" ? "bg-text text-ink" : "text-dim")}>
+          <Icon name="gear" size={20} stroke={mode === "settings" ? 2.6 : 2.2} />
+        </button>
       </nav>
       <button
         type="button"

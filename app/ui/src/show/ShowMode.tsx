@@ -6,7 +6,7 @@ import { useRef, useState } from "react";
 import { castWithMics, holderOf, micLive, nextSceneFor, presetById, sceneById, sceneCheckState, strayMics, visibleScenes, type CheckState } from "../../../server/logic.ts";
 import { AVATAR_PALETTE, FX_AMOUNTS, type Character, type FxAmount, type Runtime, type SoundScene, type SoundShow } from "../../../server/model.ts";
 import { cmd, useOp } from "../lib/store.ts";
-import { ask, Avatar, Icon, MeterBar, cx } from "../lib/ui.tsx";
+import { ask, Avatar, Icon, MeterBar, SideList, cx } from "../lib/ui.tsx";
 
 const WINDOW = 5;
 
@@ -57,7 +57,7 @@ function SceneList({ show, rt, selected }: { show: SoundShow; rt: Runtime; selec
   const scenes = visibleScenes(show).filter((s) => !s.removed || s.id === rt.activeSceneId);
   const nextId = nextSceneFor(show, rt);
   return (
-    <aside aria-label="Scenes" className="scroll-thin flex max-h-[calc(100vh-86px)] max-w-[310px] flex-[1_1_260px] flex-col gap-1.5 overflow-y-auto border-r border-line px-3.5 py-5">
+    <SideList name="scenes" label="Scenes">
       <div className="px-2.5 pb-2 text-[13px] font-extrabold tracking-[1.5px] text-muted">SCENES</div>
       {scenes.map((s) => {
         const sel = s.id === selected;
@@ -83,7 +83,7 @@ function SceneList({ show, rt, selected }: { show: SoundShow; rt: Runtime; selec
           </button>
         );
       })}
-    </aside>
+    </SideList>
   );
 }
 

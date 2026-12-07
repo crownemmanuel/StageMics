@@ -575,7 +575,7 @@ export function migrateShow(raw: unknown): SoundShow {
   const mics = arr(r.mics).map((m) => ({ n: num(obj(m).n, 0), channel: num(obj(m).channel, 0), dante: dante(obj(m).dante, num(obj(m).n, 0)) })).filter((m) => m.n >= 1 && m.channel >= 1 && m.channel <= 128);
   const byN = new Map(mics.map((m) => [m.n, m]));
   const fullMics = defaultMics().map((d) => byN.get(d.n) ?? d);
-  // Mics added after the first 12 (Build → Desk → Add mic), as long as the numbers carry on without a hole.
+  // Mics added after the first 12 (Settings → Desk & mics → Add mic), as long as the numbers carry on without a hole.
   for (let k = MIC_COUNT + 1; byN.has(k) && k <= 32; k++) fullMics.push(byN.get(k)!);
   const characters: Character[] = arr(r.characters).map((x, i) => {
     const c = obj(x);

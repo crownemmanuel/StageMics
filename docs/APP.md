@@ -50,9 +50,9 @@ SIGTERM / SIGINT save the show and the live state and close every socket. A port
 | 1450 TCP | operator screen `/`, backstage page `/backstage`, JSON API `/api/…`, WebSocket `/ws` |
 | 1451 UDP | OSC commands from LiveStage |
 | 1452 TCP | `pnpm ui:dev` only |
-| 9202 TCP (out) | Shader's video recorder, when the link is on (StageMics is the client; host and port in Build → Settings) |
+| 9202 TCP (out) | Shader's video recorder, when the link is on (StageMics is the client; host and port in Settings → General) |
 
-The service listens on every interface so phones on the LAN reach `/backstage`. The operator screen, its WebSocket and the API answer **only this computer** (a LAN visitor to `/` is sent to `/backstage`) unless Build → Settings → "Allow the operator screen from other computers" is ticked. The backstage page can only assign mics and confirm scenes. Requests from a web page on another origin are refused.
+The service listens on every interface so phones on the LAN reach `/backstage`. The operator screen, its WebSocket and the API answer **only this computer** (a LAN visitor to `/` is sent to `/backstage`) unless Settings → General → "Allow the operator screen from other computers" is ticked. The backstage page can only assign mics and confirm scenes. Requests from a web page on another origin are refused.
 
 ## Data
 
@@ -62,7 +62,8 @@ In the data folder, every write is a temp file + rename:
 - `settings.json`: this computer's desk address, sync mode, cloud keys.
 - `live.json`: the active scene / cue / effects and the send levels effects took over, so a restart shows where the show was. Nothing is re-sent to the desk on start.
 - `shader-link.json`: the Shader link's outbox (scene markers Shader has not saved yet), the scene it last reported and its recent markers, so a restart neither loses nor repeats one.
-- `photos/`: character photos. `sound.log`: the log (also on Build → Settings).
+- `backups/`: the show as it was before a show file was opened over it (the newest 30).
+- `photos/`: character photos. `sound.log`: the log (also on Settings → General).
 
 Recordings live apart from the data folder, in **StageMics Recordings** in the home folder unless Recorder → Recorder settings names another (an external SSD is a good place): see [Dante audio and the recorder](#dante-audio-and-the-recorder).
 
@@ -76,7 +77,9 @@ What a card shows is what the **desk** reports: if someone mutes a channel on th
 
 With the Dante input running (Build → Dante audio), each card has a level meter, a **REC** tag while the mic is being recorded, and "No signal — check the pack" when its pack sends nothing. While a scene is live, a line under the cues says whether the **next** scene's packs are all sending, or names the silent ones in amber so someone can check them before it starts. The backstage phones show "NO SIGNAL · CHECK PACK" or "● SENDING" next to each person. The top bar shows **Dante** (lime: audio coming in) and, while recording, a red **REC 0:42:13** pill (amber when something needs a look) that opens the Recorder. With no Dante input nothing that needs audio is shown.
 
-**Build mode**: the scene's cast (add / remove), the cue grid (rows = cues, columns = cast, ON / OFF cells, effect and trigger columns, add / reorder / delete), characters (name, male / female placeholder, photo upload, default mic, colour), effect presets, desk mics + connection, backstage sync with the QR code, settings + log, and **Import scenes from LiveStage**.
+**Build mode**: the scene's cast (add / remove), the cue grid (rows = cues, columns = cast, ON / OFF cells, effect and trigger columns, add / reorder / delete), characters (name, male / female placeholder, photo upload, default mic, colour), effect presets, Dante audio, and **Import scenes from LiveStage**.
+
+**Settings** (the gear right of Build, `#settings`): **General** (show name and LiveStage import, this computer, network control (OSC), Shader video recorder, app version and updates, log), **Desk & mics** (`#settings/desk`: desk connection, the dry run / dLive desk switch, the mic → desk input table, add mic) and **Backstage** (`#settings/backstage`: QR code, cloud sync). The top bar's **dLive** pill opens Desk & mics; the **Video** pill opens General. Old `#build/desk`, `#build/backstage` and `#build/settings` links land on the same pages.
 
 ## Rules the app follows
 
@@ -86,7 +89,7 @@ With the Dante input running (Build → Dante audio), each card has a level mete
 - A backstage mic swap in the live scene re-applies the current cue so the right people stay live, and mutes a mic nobody in the scene wears any more.
 - Effects: each preset is a list of sends from the mic's channel into FX sends at a dB level, with fade in / out. Amount: Light −10 dB, Medium as set, Full +6 dB (clamped to +10). Fades step the send level about 20 times a second. Clearing puts each send back to the level it had before the effect took it (remembered, also across a restart; −∞ if unknown).
 - On connect the app asks the desk (read-only) for the names and mutes of the 12 mic inputs, and the names / mutes / faders of the FX sends, returns and DCAs the presets use, and the send levels. Build → Effect presets warns when a return is at −∞ or a DCA is muted (on the show desk FX return 3 "DELAY" was parked at −∞ and DCA 10 "FX" muted: the effect is then silent).
-- **Dry run** (the default on a fresh install): nothing is sent; the screen plays the desk. Switch to "dLive desk" in Build → Desk.
+- **Dry run** (the default on a fresh install): nothing is sent; the screen plays the desk. Switch to "dLive desk" in Settings → Desk & mics (or click the **dLive · dry run** pill in the top bar).
 
 ## Dante audio and the recorder
 
@@ -141,11 +144,15 @@ StageMics Recordings/2026-10-26 19.02 Joseph/
 
 A WAV holds about 8 hours of mono 24-bit at 48 kHz; export scenes for anything longer.
 
+## Show files
+
+Settings → General → **Show file** saves the whole show as one `.stagemics.json` file in **Documents/StageMics Shows** (`show.export`): characters with their photos, scenes with cast, backstage mic changes and cues, effect presets, the mic → desk input and Dante table, the music-panel channels, the recorder's always-on tracks, and the desk's address for reference. **Open a show file…** on another computer (`show.import`, uploaded to `POST /api/show/import`, up to 64 MB) shows what is in it, asks, keeps the current show in `backups/`, and replaces it. It is refused while recording or while a scene is live, never reaches the desk, and takes the file's desk address only when asked, and then in dry run. A plain StageMics `show.json` opens too; a LiveStage file is sent to Import scenes from LiveStage. This computer's settings (desk mode, Dante device, Shader link, recordings folder) stay as they are.
+
 ## Shader video recorder
 
-Shader (the camera app, `~/Documents/Projects/shader`) records the cameras. StageMics sends it a marker at every **scene start** and **scene end**, and at every **Mark** (Recorder tab, or Build → Settings → Send a test marker), so the video editor finds each scene in the footage. The contract both apps follow is Shader's `docs/stagemics-markers.md`; the sender is `app/server/shader.ts`, and `pnpm fake-shader` is a pretend Shader to try it with.
+Shader (the camera app, `~/Documents/Projects/shader`) records the cameras. StageMics sends it a marker at every **scene start** and **scene end**, and at every **Mark** (Recorder tab, or Settings → General → Send a test marker), so the video editor finds each scene in the footage. The contract both apps follow is Shader's `docs/stagemics-markers.md`; the sender is `app/server/shader.ts`, and `pnpm fake-shader` is a pretend Shader to try it with.
 
-- **Turn it on** in Build → Settings → Shader video recorder: the Shader computer (`127.0.0.1` when it is this one), its port (9202) and the pairing key Shader shows. A **Video** light in the top bar then says *REC* (Shader is recording and has every marker), *not recording*, *N waiting* or *not answering*.
+- **Turn it on** in Settings → General → Shader video recorder: the Shader computer (`127.0.0.1` when it is this one), its port (9202) and the pairing key Shader shows. A **Video** light in the top bar then says *REC* (Shader is recording and has every marker), *not recording*, *N waiting* or *not answering*.
 - **HTTP JSON**, StageMics is the client. Every 2 s it asks `GET /recorder/v1/session` (the heartbeat: which take is recording), measures the clocks with `POST /recorder/v1/clock/probe`, and posts each marker to `POST /recorder/v1/sessions/<take>/events`, one at a time in order.
 - **Each marker** has a fixed id, the time it happened on this computer's clock and the measured offset to Shader's clock (so it lands on the right frame even when the two computers' clocks disagree), the scene's id, number and name, the cue and the cast with their mics, and the position in StageMics' own Dante recording when one is running. Going straight to the next scene sends the old scene's end, then the new scene's start, at the same moment.
 - **Nothing is lost or doubled**: markers are written to `shader-link.json` before they are sent and retried, byte for byte, until Shader answers saved or duplicate. A restart in the middle of a scene does not send it again.
@@ -154,7 +161,14 @@ Shader (the camera app, `~/Documents/Projects/shader`) records the cameras. Stag
 
 ## Desk setup
 
-On the dLive: Utility → Control → MIDI. MIDI over TCP on port 51325 (no login; 51327 is TLS and is not used), base MIDI channel 12 on the show desk. The app spreads over channels N…N+4 as in `shared/dlive.ts`. In Build → Desk set the address (192.168.1.70 on the show network), port 51325 and base channel 12, then choose "dLive desk".
+StageMics stays in **dry run** (it sends nothing to the desk) until someone chooses **dLive desk** in Settings → Desk & mics. Before that:
+
+1. **Find the MixRack's address.** On the Surface press **MixRack → Config → Network**. That page shows the MixRack's IP address (factory default 192.168.1.70, mask 255.255.255.0; 192.168.1.70 on the show network). The Surface has its own address on its Surface setup Network page (factory default 192.168.1.71): StageMics talks to the **MixRack**, not the Surface.
+2. **Give this computer a wired address in the same range**, e.g. 192.168.1.50, mask 255.255.255.0, on the cable to the desk network.
+3. **MIDI on the desk**: Utility → Control → MIDI. MIDI over TCP on port 51325 (no login; 51327 is TLS and is not used), base MIDI channel 12 on the show desk. The app spreads over channels N…N+4 as in `shared/dlive.ts`.
+4. In **Settings → Desk & mics** set the MixRack address, port 51325 and base channel 12, then choose **dLive desk** (it asks first). The **dLive** pill in the top bar turns lime when it is connected; click it any time to get back to this page.
+
+**Test connection** (next to the address, works in dry run) opens a TCP connection to the address and port and closes it at once, sending nothing, so the desk never notices. It says whether something answers (with the time it took), or why not: *refused* (the MixRack is there but MIDI over TCP is off), *timeout* or *no route* (cable, or this computer is not in the desk's range). It also lists this computer's addresses and says whether one is in the same range as the desk. The same check is the `desk.test` command and the MCP tool `test_desk_connection`. If the desk does not answer after choosing **dLive desk**, the page says so in red with what to check, and keeps trying on its own.
 
 Mic k is desk input 76 + k by default (inputs 77–88, named Drama1 … Dram12 on the show desk). **Detect from desk** reads the names of inputs 1–128 and maps mics by names like `Drama 3`, `Drama3`, `Dram12`, `Radio 4`, `RF5`, `Mic 6`.
 
@@ -201,7 +215,7 @@ The phone page (`/backstage`): two chips at the top, **LIVE** (the scene on stag
 
 **Mic checks without the radio.** A check records who, when, and exactly which person was on which mic (the phone sends the list it was showing). It counts only while the scene still matches: a mic swap clears it, and a change to the cast or a default mic turns it amber ("changed since the check"). The operator sees a lime tick next to each checked scene in the scene list and "Backstage checked · name · time" under the scene title. NEXT normally follows the running order (the scene after the live one that has a cast); **Send to backstage as next** on any scene points the phones at it instead (it stays until that scene goes live), and **Ask to check again** clears a check. Workflow: while scene N runs, backstage checks N+1; the operator sees the tick before taking it. A change goes to the Sound app at once and updates that scene's mic mapping; the operator can undo it in Build ("Undo backstage mic changes").
 
-The QR code (top bar button, or Build → Backstage) encodes the page's address. Two sync modes, chosen there:
+The QR code (top bar button, or Settings → Backstage) encodes the page's address. Two sync modes, chosen there:
 
 ### 1. Local network (default, real time)
 
@@ -211,7 +225,7 @@ The QR code is `http://<this computer's LAN address>:1450/backstage`. If the com
 
 Firebase **Realtime Database** over REST and server-sent events (no SDK). The Sound app signs in anonymously, claims `/sound/<showId>/<joinKey>/owner`, mirrors what the page needs to `…/show` (scenes, casts, characters with a 64 px photo thumbnail, no full photos), and streams `…/backstage` (`assign/<scene>/<character> = mic`, `stamp/<scene>`, `checked/<scene>`). Per scene the newer change wins. The same backstage page works from a static host: the QR code carries the database URL, the public API key, the show id and the join key in the URL's `#c=…` (the part after `#` is never sent to the web server); the page signs in anonymously and talks straight to the database.
 
-The rules (`firebase/database.rules.json`): nobody can read or list `/sound` or `/sound/<showId>`; a signed-in user who knows a path `/sound/<showId>/<joinKey>` (join key ≥ 20 characters, 24 random base64url by default) can read it and write only `backstage` (mic numbers 1–32, timestamps, `{by, at}` checks); only the owning Sound app can write `show`, and `owner` can be set once. **New key** in Build → Backstage cuts off old QR codes.
+The rules (`firebase/database.rules.json`): nobody can read or list `/sound` or `/sound/<showId>`; a signed-in user who knows a path `/sound/<showId>/<joinKey>` (join key ≥ 20 characters, 24 random base64url by default) can read it and write only `backstage` (mic numbers 1–32, timestamps, `{by, at}` checks); only the owning Sound app can write `show`, and `owner` can be set once. **New key** in Settings → Backstage cuts off old QR codes.
 
 #### Setting up cloud sync (you do this; nothing is deployed by the app)
 
@@ -219,7 +233,7 @@ The rules (`firebase/database.rules.json`): nobody can read or list `/sound` or 
 2. **Authentication → Sign-in method → Anonymous: enable.**
 3. Publish the rules: paste `firebase/database.rules.json` in Realtime Database → Rules, or `cd firebase && npx firebase-tools deploy --only database --project <project>`. (This does not touch the Storage rules.)
 4. Host the backstage page: `pnpm ui:build`, then host the contents of `sound/dist/` (only `backstage.html` and `assets/` are needed). For Firebase Hosting add to `firebase/firebase.json`: `"hosting": { "public": "../sound/dist" }` and run `npx firebase-tools deploy --only hosting --project <project>`. The page URL is then `https://<project>.web.app/backstage.html`.
-5. In the Sound app, Build → Backstage → Cloud: paste the web config (`const firebaseConfig = {…}`, it needs `apiKey`, `projectId`, `databaseURL`), set **Hosted page** to the URL from step 4, and switch the mode to **Cloud**. The QR code then points at the hosted page.
+5. In the Sound app, Settings → Backstage → Cloud: paste the web config (`const firebaseConfig = {…}`, it needs `apiKey`, `projectId`, `databaseURL`), set **Hosted page** to the URL from step 4, and switch the mode to **Cloud**. The QR code then points at the hosted page.
 
 Until a hosted URL is set, the cloud QR code uses this computer's address (handy for testing, useless without the LAN).
 
@@ -229,7 +243,7 @@ Until a hosted URL is set, the cloud QR code uses this computer's address (handy
 pnpm emulator   # Firebase Auth (9099) + Realtime Database (9000) emulators with the rules (Java 11+)
 ```
 
-Then in Build → Backstage → Cloud set Project `demo-sls`, any API key (e.g. `fake-api-key`), Emulator host `127.0.0.1`, and switch to Cloud.
+Then in Settings → Backstage → Cloud set Project `demo-sls`, any API key (e.g. `fake-api-key`), Emulator host `127.0.0.1`, and switch to Cloud.
 
 ## Agents (MCP)
 
@@ -255,6 +269,8 @@ Then in Build → Backstage → Cloud set Project `demo-sls`, any API key (e.g. 
 | `audio_devices` | read-only | Audio inputs on this computer |
 | `video_recorder_status` | read-only | The Shader link: connected, recording which take, markers waiting, the last markers and what happened to each |
 | `mark_video` | | A marker in Shader's video recording at this moment |
+| `export_show` | | Save the whole show as a `.stagemics.json` file |
+| `import_show` | destructive | Open a show file in place of the current show (backed up first) |
 
 ## JSON API
 
