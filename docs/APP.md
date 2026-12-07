@@ -247,7 +247,7 @@ Then in Settings → Backstage → Cloud set Project `demo-sls`, any API key (e.
 
 ## Agents (MCP)
 
-`sound/mcp.ts` is a stdio MCP server that talks to the running service's API (`SOUND_HTTP_PORT` to pick the port). Add it to an MCP client as `node /path/to/livestage/sound/mcp.ts`.
+The app serves MCP itself at **`http://127.0.0.1:1450/mcp`** (streamable HTTP, stateless JSON, no key; this computer only unless the operator screen is allowed from others; requests from a web page on another origin are refused). Nothing to install: Settings → General → **Connect an agent** shows a message to paste to the agent, with the Claude Code command (`claude mcp add --transport http stagemics http://127.0.0.1:1450/mcp`), and says whether the endpoint answers. From a source checkout, `node app/mcp.ts` is the same tools over stdio (it talks to the running service's API; `SOUND_HTTP_PORT` to pick the port). Both use the one tool table in `app/server/mcpTools.ts`.
 
 | Tool | Marks | Does |
 | --- | --- | --- |

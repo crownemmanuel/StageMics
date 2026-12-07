@@ -129,7 +129,7 @@ SAFETY, for the whole task:
 
 ### Running the show with an agent
 
-The app ships an MCP server (`pnpm mcp`, tools for status, scenes, cues, mics, levels, effects, music channels, backstage next scene and panic). With it connected, you can ask your agent things like *"activate scene 7"*, *"put Heaven on Gabriel"*, *"bring Dante 1 down 3 dB"* or *"which scenes has backstage not checked yet?"*. Commands that reach the audience are marked as live, so a well-behaved agent asks before using them.
+The app is an MCP server for AI agents: it serves MCP at `http://127.0.0.1:1450/mcp` while it runs, and **Settings → General → Connect an agent** has a message to paste to your agent (Claude Code: `claude mcp add --transport http stagemics http://127.0.0.1:1450/mcp`). From a source checkout, `pnpm mcp` is the same tools over stdio. Tools cover status, scenes, cues, mics, levels, effects, music channels, backstage next scene, the recorder, the Shader link, show files, the desk connection test and panic. With it connected, you can ask your agent things like *"activate scene 7"*, *"put Heaven on Gabriel"*, *"bring Dante 1 down 3 dB"* or *"which scenes has backstage not checked yet?"*. Commands that reach the audience are marked as live, so a well-behaved agent asks before using them.
 
 ## Development
 

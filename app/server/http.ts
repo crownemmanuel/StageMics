@@ -16,7 +16,11 @@ import { cloudJoinConfig, cloudReady } from "./cloud.ts";
 import { UserError, type Engine, type Source } from "./engine.ts";
 import { charById } from "./logic.ts";
 import { SOUND_API_VERSION, SOUND_COMMANDS } from "./spec.ts";
+import { MCP_INSTRUCTIONS, mcpCallTool, mcpToolList } from "./mcpTools.ts";
 import { PHOTO_DIR, writeAtomic } from "./store.ts";
+
+/** MCP protocol versions this endpoint answers (newest first). */
+const MCP_VERSIONS = ["2025-06-18", "2025-03-26", "2024-11-05"];
 
 /** Built screens: SOUND_DIST_DIR (e.g. inside an app bundle), else app/dist next to this file. */
 export const DIST_DIR = resolve(process.env.SOUND_DIST_DIR || fileURLToPath(new URL("../dist", import.meta.url)));
@@ -99,6 +103,8 @@ export function startHttp(engine: Engine, port: number, logBook: LogBook, log: (
 
     if (path === "/api/ping") return json(res, 200, { app: "stagemics", apiVersion: SOUND_API_VERSION, version: engine.rt.appVersion });
 
+    if (path === "/mcp") return mcpHttp(req, res);
+
     if (path.startsWith("/api/")) {
       if (!operatorOk(req)) return json(res, 403, { ok: false, error: "The Sound app's API only answers this computer" });
       // A web page elsewhere must not drive the desk through this computer's browser.
@@ -151,6 +157,52 @@ export function startHttp(engine: Engine, port: number, logBook: LogBook, log: (
     const file = normalize(join(DIST_DIR, decodeURIComponent(path)));
     if (!file.startsWith(DIST_DIR + sep)) return notFound(res);
     return sendFile(res, file, path.startsWith("/assets/") ? "public, max-age=31536000, immutable" : "no-cache");
+  }
+
+  /**
+   * MCP over HTTP (streamable HTTP, stateless, JSON answers): what an agent connects to with nothing installed,
+   * `claude mcp add --transport http stagemics http://127.0.0.1:1450/mcp`. Same tools as `node app/mcp.ts`.
+   * This computer only (unless the operator screen is allowed from others), and never from a web page.
+   */
+  async function mcpHttp(req: IncomingMessage, res: ServerResponse) {
+    if (!operatorOk(req)) return json(res, 403, { error: "StageMics only takes agents on this computer (Settings → This computer)" });
+    const origin = req.headers.origin;
+    if (origin && !/^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin)) return json(res, 403, { error: "cross-origin request refused" });
+    if (req.method !== "POST") {
+      res.writeHead(405, { Allow: "POST" });
+      return res.end();
+    }
+    const body = await readJson(req, 16_000_000).catch(() => undefined);
+    const one = async (m: unknown) => {
+      const r = (m && typeof m === "object" ? m : {}) as { id?: string | number | null; method?: string; params?: Record<string, unknown> };
+      const reply = (result: unknown) => ({ jsonrpc: "2.0", id: r.id ?? null, result });
+      const fail = (code: number, message: string) => ({ jsonrpc: "2.0", id: r.id ?? null, error: { code, message } });
+      if (r.id === undefined) return null; // a notification (notifications/initialized…): nothing to answer
+      switch (r.method) {
+        case "initialize": {
+          const asked = typeof r.params?.protocolVersion === "string" ? r.params.protocolVersion : "";
+          return reply({ protocolVersion: MCP_VERSIONS.includes(asked) ? asked : MCP_VERSIONS[0], capabilities: { tools: {} }, serverInfo: { name: "stagemics", version: engine.rt.appVersion }, instructions: MCP_INSTRUCTIONS });
+        }
+        case "ping":
+          return reply({});
+        case "tools/list":
+          return reply({ tools: mcpToolList() });
+        case "tools/call": {
+          const name = typeof r.params?.name === "string" ? r.params.name : "";
+          const args = (r.params?.arguments && typeof r.params.arguments === "object" ? r.params.arguments : {}) as Record<string, unknown>;
+          return reply(await mcpCallTool(name, args, (cmd, a) => engine.run(cmd, a, "mcp")));
+        }
+        default:
+          return fail(-32601, `Method not found: ${String(r.method)}`);
+      }
+    };
+    if (body === undefined || body === null) return json(res, 400, { jsonrpc: "2.0", id: null, error: { code: -32700, message: "Parse error" } });
+    const out = Array.isArray(body) ? (await Promise.all(body.map(one))).filter(Boolean) : await one(body);
+    if (!out || (Array.isArray(out) && !out.length)) {
+      res.writeHead(202);
+      return res.end();
+    }
+    return json(res, 200, out);
   }
 
   async function uploadPhoto(req: IncomingMessage, res: ServerResponse, id: string) {

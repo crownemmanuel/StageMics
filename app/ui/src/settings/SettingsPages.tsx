@@ -323,6 +323,7 @@ export function GeneralPage({ onImport }: { onImport: () => void }) {
           </button>
         </Card>
         <ShowFileCard />
+        <AgentCard />
         <Card title="This computer">
           <label className="flex items-center gap-3 text-[15px] font-extrabold">
             <input type="checkbox" className="size-5 accent-[#B8F25C]" checked={settings.allowRemoteOperator} onChange={(e) => void cmd("settings.remote", { allow: e.target.checked })} />
@@ -593,6 +594,69 @@ function ShowFileCard() {
           </button>
         </div>
       )}
+    </Card>
+  );
+}
+
+// ---------------------------------------------------------------- agents (MCP)
+
+function agentMessage(url: string) {
+  return [
+    "Connect to StageMics, the app on this computer that runs our actors' radio mics on the Allen & Heath dLive (scenes, cues, mics, effects, the Dante recorder, and scene markers to Shader).",
+    "",
+    `It is an MCP server over HTTP (streamable HTTP, no key): ${url}`,
+    "",
+    "- Claude Code: run  claude mcp add --transport http stagemics " + url,
+    "- Claude Desktop or another agent: add a remote / streamable HTTP MCP server named \"stagemics\" with that URL.",
+    "",
+    "The StageMics app must be open. Once connected, call the status tool first and tell me what you see.",
+    "Rules: tools marked [LIVE] change what the audience hears. During a show, only use them when I ask. panic mutes every mic. Reading tools (status, list_scenes, recorder_status, test_desk_connection…) are always fine.",
+  ].join("\n");
+}
+
+async function copyText(text: string) {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    // Older web views: copy through a hidden text box.
+    const ta = document.createElement("textarea");
+    ta.value = text;
+    ta.style.position = "fixed";
+    ta.style.opacity = "0";
+    document.body.appendChild(ta);
+    ta.select();
+    const ok = document.execCommand("copy");
+    ta.remove();
+    return ok;
+  }
+}
+
+function AgentCard() {
+  const url = `http://127.0.0.1:${window.location.port || "80"}/mcp`;
+  const message = agentMessage(url);
+  const [tools, setTools] = useState<number | null | "error">(null);
+  useEffect(() => {
+    // The same check an agent makes: ask the app's MCP endpoint for its tools.
+    fetch("/mcp", { method: "POST", headers: { "Content-Type": "application/json", Accept: "application/json, text/event-stream" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }) })
+      .then((r) => r.json())
+      .then((j: { result?: { tools?: unknown[] } }) => setTools(j.result?.tools?.length ?? "error"))
+      .catch(() => setTools("error"));
+  }, []);
+  const copy = async (text: string, what: string) => toast((await copyText(text)) ? `${what} copied: paste it to your agent` : "Could not copy: select the text and copy it", false);
+  return (
+    <Card title="Connect an agent" right={<span className="inline-flex items-center gap-2 text-[13px] font-black" style={{ color: typeof tools === "number" ? "#B8F25C" : tools === "error" ? "#FF6B5E" : "#5A6273" }}><Dot color={typeof tools === "number" ? "#B8F25C" : tools === "error" ? "#FF6B5E" : "#5A6273"} />{typeof tools === "number" ? `${tools} tools ready` : tools === "error" ? "not answering" : "checking…"}</span>}>
+      <span className="text-sm font-extrabold text-muted">An AI agent (Claude Code, Claude Desktop…) on this computer can run and troubleshoot StageMics through its MCP connection. Copy this message and paste it to the agent: it tells it how to connect and the rules for a live show.</span>
+      <pre className="scroll-thin max-h-[220px] overflow-auto rounded-2xl bg-well p-3 font-mono text-[12px] leading-5 whitespace-pre-wrap text-soft select-text">{message}</pre>
+      <div className="flex flex-wrap gap-2">
+        <button type="button" onClick={() => void copy(message, "Message")} className="inline-flex items-center gap-2 rounded-[14px] bg-lime px-4 py-2.5 text-[15px] font-black text-ink">
+          Copy the message
+        </button>
+        <button type="button" onClick={() => void copy(`claude mcp add --transport http stagemics ${url}`, "Command")} className="rounded-[14px] bg-chip px-4 py-2.5 text-[15px] font-black">
+          Copy the Claude Code command
+        </button>
+      </div>
+      <span className="text-[13px] font-extrabold text-ghost">Only this computer can connect, and the app must be open. Commands that change what the audience hears are marked LIVE, so a careful agent asks first.</span>
     </Card>
   );
 }

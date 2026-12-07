@@ -18,6 +18,7 @@ import { fileURLToPath } from "node:url";
 import { WebSocket } from "ws";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { DliveParser, dliveFader, dliveMute, type DliveEvent } from "../shared/dlive.ts";
 import { SOUND_OSC, SOUND_OSC_REPLY } from "../shared/soundProtocol.ts";
 import { decodeOsc, encodeOsc, type OscMessage } from "./server/osc.ts";
@@ -468,6 +469,18 @@ try {
   const mic = (await client.callTool({ name: "mic", arguments: { who: "Mary", live: false } })) as { isError?: boolean };
   ok("MCP mic Mary muted", !mic.isError && (await micLive(1)) === false);
   await client.close();
+  // The app's own MCP endpoint (what Settings → Connect an agent hands out): the same tools, nothing installed.
+  const web = new Client({ name: "sound-check-http", version: "1.0.0" });
+  await web.connect(new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${HTTP}/mcp`)));
+  const webTools = (await web.listTools()).tools;
+  ok("MCP over HTTP at /mcp: the same tools", webTools.length === tools.length && webTools.some((t) => t.name === "status"), `${webTools.length} vs ${tools.length}`);
+  const webSt = (await web.callTool({ name: "status", arguments: {} })) as { content: { text: string }[]; isError?: boolean };
+  ok("… status works through it", !webSt.isError && JSON.parse(webSt.content[0].text).desk.status === "connected");
+  const webBad = (await web.callTool({ name: "activate_scene", arguments: { scene: "no-such-scene" } })) as { isError?: boolean };
+  ok("… a refused command comes back as a tool error", webBad.isError === true);
+  await web.close();
+  const fromPage = await fetch(`http://127.0.0.1:${HTTP}/mcp`, { method: "POST", headers: { "Content-Type": "application/json", Origin: "https://evil.example" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }) });
+  ok("… and a web page elsewhere is refused", fromPage.status === 403);
 
   // ---- the service dies mid-recording (kill -9) and comes back (scene_c is still live from the Shader checks)
   await api("scene.activate", { scene: "scene_c" });
