@@ -1,8 +1,8 @@
 // Pure rules about who wears which mic and what a cue means, shared by the service and the UI.
 // No Node or DOM APIs; erasable TypeScript only.
 
-import type { DliveChannel } from "../../shared/dlive.ts";
-import { FX_AMOUNT_DB, chKey, micInput, type BackstageView, type Character, type EffectPreset, type FxAmount, type FxChoice, type Runtime, type SceneCheck, type SoundScene, type SoundShow } from "./model.ts";
+import { levelToDb, type DliveChannel } from "../../shared/dlive.ts";
+import { FX_AMOUNT_DB, TRIM_MAX_DB, TRIM_MIN_DB, chKey, micInput, type BackstageView, type Character, type EffectPreset, type FxAmount, type FxChoice, type Runtime, type SceneCheck, type SoundScene, type SoundShow } from "./model.ts";
 
 export const charById = (show: SoundShow, id: string) => show.characters.find((c) => c.id === id) ?? null;
 export const sceneById = (show: SoundShow, id: string | null | undefined) => (id ? show.scenes.find((s) => s.id === id) ?? null : null);
@@ -126,7 +126,7 @@ export function sendDb(db: number, amount: FxAmount): number {
 export function resolveScene(show: SoundShow, ref: string): SoundScene | null {
   const r = String(ref).trim();
   const lr = r.toLowerCase();
-  return show.scenes.find((s) => s.id === r) ?? show.scenes.find((s) => s.code === r) ?? show.scenes.find((s) => s.name.toLowerCase() === lr) ?? null;
+  return show.scenes.find((s) => s.id === r) ?? show.scenes.find((s) => s.aliases?.includes(r)) ?? show.scenes.find((s) => s.code === r) ?? show.scenes.find((s) => s.name.toLowerCase() === lr) ?? null;
 }
 
 export const visibleScenes = (show: SoundShow) => [...show.scenes].sort((a, b) => a.order - b.order);
@@ -252,3 +252,39 @@ export function liveStageCodes(scenes: { id: string; groupId?: string | null }[]
   }
   return codes;
 }
+
+// ---------------------------------------------------------------- saved levels and tonight's trims
+
+/** A character's fader (level byte) as the desk reports it, on their mic in that scene. */
+export function charFader(show: SoundShow, rt: Runtime, scene: SoundScene, charId: string): number | undefined {
+  const mic = effectiveMic(show, scene, charId);
+  const ch = mic != null ? micInput(show, mic) : null;
+  return ch ? rt.channels[chKey(ch)]?.fader : undefined;
+}
+
+/**
+ * The trim from where a fader is (level byte) against a saved level (dB): clamped to ±TRIM_MAX_DB, 0 for one
+ * fader step or less. Null when it says nothing: the fader is unknown or pulled right down, or nothing is saved.
+ */
+export function trimFrom(fader: number | undefined, saved: number | undefined): number | null {
+  if (fader === undefined || fader <= 0 || saved === undefined || saved <= -54) return null;
+  const t = Math.max(-TRIM_MAX_DB, Math.min(TRIM_MAX_DB, levelToDb(fader) - saved));
+  return Math.abs(t) < TRIM_MIN_DB ? 0 : Math.round(t * 10) / 10;
+}
+
+/** The trim a character's card shows: in the live scene, where their fader is now against its saved level; elsewhere tonight's trim. */
+export function shownTrim(show: SoundShow, rt: Runtime, scene: SoundScene, charId: string): number {
+  const saved = scene.levels?.[charId];
+  if (scene.id === rt.activeSceneId && saved !== undefined) {
+    const t = trimFrom(charFader(show, rt, scene, charId), saved);
+    if (t !== null) return t;
+  }
+  return rt.trims[charId] ?? 0;
+}
+
+/** "+2", "−3.5", "0", "off": to the nearest half dB. */
+export const fmtDb = (db: number) => {
+  if (db <= -54) return "off";
+  const r = Math.round(db * 2) / 2; // fader steps are about half a dB
+  return `${r > 0 ? "+" : r < 0 ? "−" : ""}${Math.abs(r)}`;
+};

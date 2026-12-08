@@ -19,7 +19,7 @@ import { WebSocket } from "ws";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import { DliveParser, dliveFader, dliveMute, type DliveEvent } from "../shared/dlive.ts";
+import { DliveParser, dbToLevel, dliveFader, dliveMute, type DliveEvent } from "../shared/dlive.ts";
 import { SOUND_OSC, SOUND_OSC_REPLY } from "../shared/soundProtocol.ts";
 import { decodeOsc, encodeOsc, type OscMessage } from "./server/osc.ts";
 import { readWavInfo } from "./server/wav.ts";
@@ -272,6 +272,90 @@ try {
   ok("… the waiting change goes out (Joseph live on the new desk)", await until(async () => (await micLive(2)) === true, 3000));
   connectSurface();
 
+  // ---- saved levels per scene, recalled when a scene goes live, with tonight's trims
+  // Mics are In 76 + n. Since the backstage swap, scene 7 has Gabriel on mic 1 and Mary on mic 3; scenes 4 and 17 have Mary on mic 1.
+  {
+    osc(SOUND_OSC.panic);
+    await api("scene.end");
+    const faderOf = async (input: number) => ((await (await fetch(`http://127.0.0.1:${HTTP}/api/state`)).json()) as any).runtime.channels[`input:${input}`]?.fader as number | undefined;
+    const lv = async () => ((await status()) as any).levels as { recall: boolean; saved: Record<string, number> | null; trims: Record<string, number>; waiting?: number[] };
+    const faders = (from: number, input?: number) => surfaceEvents.slice(from).filter((e): e is Extract<DliveEvent, { type: "fader" }> => e.type === "fader" && e.channel.kind === "input" && (input === undefined || e.channel.number === input));
+    const at = (from: number, f: (e: DliveEvent) => boolean) => { const i = surfaceEvents.slice(from).findIndex(f); return i < 0 ? -1 : from + i; };
+    const set = async (mic: number, db: number) => { await api("level", { who: mic, db }); };
+    await api("scene.activate", { scene: "demo_4" });
+    await set(1, 5); await set(3, -2); await set(4, -5);
+    const s7 = await api("scene.saveLevels", { scene: "demo_7" });
+    ok("save levels for scene 7 (Gabriel on mic 1, Mary on mic 3)", s7.ok && Math.abs(s7.result.saved.Gabriel - 5) < 0.3 && Math.abs(s7.result.saved.Mary + 2) < 0.3 && Math.abs(s7.result.saved.Martha + 5) < 0.3, JSON.stringify(s7.result ?? s7.error));
+    await set(1, 2); await set(2, -10);
+    const s17 = await api("scene.saveLevels", { scene: "demo_17" });
+    await set(1, 0); await set(8, -20);
+    const s4 = await api("scene.saveLevels", { scene: "demo_4" });
+    ok("… and scenes 17 and 4 (Mary +2 there, 0 here)", s17.ok && s4.ok && Math.abs(s17.result.saved.Mary - 2) < 0.3 && Math.abs(s4.result.saved.Mary) < 0.3 && Math.abs(s4.result.saved.Elizabeth + 20) < 0.3, JSON.stringify([s17.result ?? s17.error, s4.result ?? s4.error]));
+    const st4 = (await (await fetch(`http://127.0.0.1:${HTTP}/api/state`)).json()) as any;
+    ok("… stored in the show, per character, with the time", st4.show.scenes.find((x: any) => x.id === "demo_4")?.levels?.ch_mary !== undefined && st4.show.scenes.find((x: any) => x.id === "demo_4")?.levelsAt > 0);
+    // Mary pulled down 3 dB on the desk surface during scene 4
+    surface.write(Uint8Array.from(dliveFader(11, { kind: "input", number: 77 }, dbToLevel(-3))));
+    ok("… Mary pulled down 3 dB on the desk surface", await until(async () => (await faderOf(77)) === dbToLevel(-3)));
+    let mark = surfaceEvents.length;
+    osc(SOUND_OSC.sceneActivate, "demo_17");
+    await until(async () => ((await status()) as any).activeScene?.id === "demo_17");
+    const l17 = await lv();
+    ok("scene 17 live: Mary's trim is −3 dB", Math.abs((l17.trims.Mary ?? 0) + 3) < 0.3, JSON.stringify(l17));
+    const want17 = dbToLevel(s17.result.saved.Mary + (l17.trims.Mary ?? 0));
+    ok("… her fader goes to saved + trim (+2 − 3 = −1 dB) on the desk", await until(() => faders(mark, 77).at(-1)?.level === want17), JSON.stringify(faders(mark).map((e) => [e.channel.number, e.level])));
+    ok("… Joseph (no trim) at his saved −10 dB, Elizabeth (not in 17) untouched", (await faderOf(78)) === dbToLevel(s17.result.saved.Joseph) && !faders(mark, 84).length);
+    mark = surfaceEvents.length;
+    osc(SOUND_OSC.sceneActivate, "demo_7");
+    await until(async () => ((await status()) as any).activeScene?.id === "demo_7");
+    ok("scene 7 live: Mary's level follows her onto mic 3 (−2 − 3 = −5 dB on In 79)", await until(() => faders(mark, 79).at(-1)?.level === dbToLevel(s7.result.saved.Mary + (l17.trims.Mary ?? 0))), JSON.stringify(faders(mark).map((e) => [e.channel.number, e.level])));
+    ok("… Gabriel (muted in Q1) gets +5 dB on mic 1", await until(() => faders(mark, 77).at(-1)?.level === dbToLevel(s7.result.saved.Gabriel)));
+    const muteAt = at(mark, (e) => e.type === "mute" && e.channel.kind === "input" && e.channel.number === 77 && e.muted);
+    const raiseAt = at(mark, (e) => e.type === "fader" && e.channel.kind === "input" && e.channel.number === 77);
+    ok("… mic 1 (Mary live in 17) is muted before its fader goes up", muteAt >= 0 && raiseAt > muteAt, `mute at ${muteAt}, fader at ${raiseAt}`);
+    const lvl79 = at(mark, (e) => e.type === "fader" && e.channel.kind === "input" && e.channel.number === 79);
+    const open79 = at(mark, (e) => e.type === "mute" && e.channel.kind === "input" && e.channel.number === 79 && !e.muted);
+    ok("… Mary's mic 3 opens only after its level is set", lvl79 >= 0 && open79 > lvl79, `fader at ${lvl79}, unmute at ${open79}`);
+    // a ride within the scene, then later cues: the faders stay where the operator put them
+    await set(3, -8);
+    await sleep(200);
+    mark = surfaceEvents.length;
+    for (const q of [2, 3, 4]) {
+      osc(SOUND_OSC.cueGo, "demo_7", q);
+      await until(async () => (await status()).cue?.n === q);
+    }
+    await sleep(300);
+    ok("cues within scene 7 move no fader (Mary stays where she was ridden)", !faders(mark).length && (await faderOf(79)) === dbToLevel(-8), JSON.stringify(faders(mark).map((e) => [e.channel.number, e.level])));
+    // the setting off: nothing recalled, and no trims from the scene left
+    await api("settings.levels", { recall: false });
+    mark = surfaceEvents.length;
+    osc(SOUND_OSC.sceneActivate, "demo_17");
+    await until(async () => ((await status()) as any).activeScene?.id === "demo_17");
+    await sleep(300);
+    const off = await lv();
+    ok("recall off: scene 17 goes live with no fader moved, trims kept as they were", !faders(mark).length && !off.recall && Math.abs((off.trims.Mary ?? 0) + 3) < 0.3, JSON.stringify({ moved: faders(mark).map((e) => [e.channel.number, e.level]), off }));
+    await api("settings.levels", { recall: true });
+    const cl = await api("trims.clear", { character: "Mary" });
+    ok("clear Mary's trim", cl.ok && cl.result.cleared.includes("Mary") && !(await lv()).trims.Mary, JSON.stringify(cl.result ?? cl.error));
+    // the desk away while a scene goes live: its levels wait and go out when it is back
+    await api("scene.end");
+    surface.write(Uint8Array.from([0xf0, 0x7d, 0x41, 0x57, 3, 0xf7]));
+    await until(async () => (await status()).desk.status !== "connected", 3000);
+    await api("scene.activate", { scene: "demo_4" });
+    const w = await lv();
+    ok("desk away: scene 4's levels wait for it (mic 1)", !!w.waiting?.includes(1), JSON.stringify(w));
+    ok("… and go out when it is back (Mary at her saved 0 dB, live)", (await until(async () => (await status()).desk.status === "connected", 15000)) && (await until(async () => !(await lv()).waiting, 3000)));
+    connectSurface();
+    await api("desk.refresh");
+    await sleep(500);
+    ok("… the desk has them", (await faderOf(77)) === dbToLevel(s4.result.saved.Mary) && (await micLive(1)) === true, `fader ${await faderOf(77)}`);
+    // leave the show as it was for what follows
+    await api("scene.end");
+    for (const sc of ["demo_4", "demo_7", "demo_17"]) await api("scene.clearLevels", { scene: sc });
+    await api("trims.clear");
+    osc(SOUND_OSC.panic);
+    await until(async () => (await status()).mics.every((m) => m.live === false));
+  }
+
   // ---- Dante input (test signal): signal per mic, a pack switched off
   ok("Dante test input running", await until(async () => ((await (await fetch(`http://127.0.0.1:${HTTP}/api/state`)).json()) as any).runtime.audio.status === "running", 4000));
   ok("… every mic has signal", await until(async () => (await signal(1)) === true && (await signal(12)) === true, 3000));
@@ -461,6 +545,7 @@ try {
   const { tools } = await client.listTools();
   ok("MCP tools", ["status", "list_scenes", "activate_scene", "cue_go", "next_cue", "end_scene", "mic", "fx", "panic", "recorder_status", "start_recording", "stop_recording", "export_recording", "video_recorder_status", "mark_video", "export_show", "import_show"].every((n) => tools.some((t) => t.name === n)), tools.map((t) => t.name).join(", "));
   ok("MCP marks stop_recording destructive, recorder_status read-only", !!tools.find((t) => t.name === "stop_recording")?.annotations?.destructiveHint && !!tools.find((t) => t.name === "recorder_status")?.annotations?.readOnlyHint);
+  ok("MCP: save_scene_levels is not live, clear_trims is", !tools.find((t) => t.name === "save_scene_levels")?.annotations?.openWorldHint && !!tools.find((t) => t.name === "clear_trims")?.annotations?.openWorldHint);
   ok("MCP marks panic destructive and live", !!tools.find((t) => t.name === "panic")?.annotations?.destructiveHint && !!tools.find((t) => t.name === "panic")?.annotations?.openWorldHint);
   const st = (await client.callTool({ name: "status", arguments: {} })) as { content: { text: string }[]; isError?: boolean };
   ok("MCP status", !st.isError && JSON.parse(st.content[0].text).desk.status === "connected");
@@ -523,6 +608,28 @@ try {
   }, 5000));
   const q1 = await api("rec.stop");
   ok("… and Stop ends it", q1.ok && q1.result.stopped === q0.result.id);
+
+  // ---- top-level only: one scene per LiveStage group, and LiveStage's cue for a scene inside it still lands
+  const grouped = {
+    name: "Test show",
+    groups: [{ id: "g1", name: "Prologue" }, { id: "g2", name: "Act 2" }],
+    scenes: [
+      { id: "scene_a", name: "Prologue 1", groupId: "g1" },
+      { id: "scene_b", name: "Prologue 2", groupId: "g1" },
+      { id: "scene_c", name: "Scene 1" },
+      { id: "scene_d", name: "Act 2 opening", groupId: "g2" },
+      { id: "scene_e", name: "Act 2 finale", groupId: "g2" },
+    ],
+  };
+  const tl = await api("import.livestage", { from: "json", json: JSON.stringify(grouped), topLevel: true, replace: true });
+  const tlist = (await api("scenes.list")).result as { id: string; code: string; name: string; cues: string[] }[];
+  ok("top-level import: one scene per group, numbered 1, 2, 3, the old ones deleted", tl.ok && tlist.map((s) => `${s.code} ${s.name}`).join(" | ") === "1 Prologue | 2 Scene 1 | 3 Act 2", JSON.stringify(tl.error ?? tlist.map((s) => `${s.code} ${s.name}`)));
+  ok("… scene_c (ungrouped) kept its cue", tlist.find((s) => s.id === "scene_c")?.cues[0] === "Q1 Hello");
+  await api("cue.add", { scene: "g2", label: "Opening" });
+  osc(SOUND_OSC.sceneActivate, "scene_e");
+  ok("… LiveStage activating a scene inside group 2 makes group 2 live", await until(async () => ((await status()) as any).activeScene?.id === "g2"));
+  const again = await api("import.livestage", { from: "json", json: JSON.stringify(grouped), dryRun: true });
+  ok("… later imports stay top level", again.ok && again.result.topLevel === true && again.result.added.length === 0, JSON.stringify(again.result ?? again.error));
 } catch (e) {
   failures++;
   console.log(`FAIL ${e instanceof Error ? e.stack : e}`);

@@ -3,7 +3,7 @@
 // desk reports, so a mute pressed on the surface shows here too.
 
 import { useRef, useState } from "react";
-import { castWithMics, holderOf, micLive, nextSceneFor, presetById, sceneById, sceneCheckState, strayMics, visibleScenes, type CheckState } from "../../../server/logic.ts";
+import { castWithMics, fmtDb, holderOf, micLive, nextSceneFor, presetById, sceneById, sceneCheckState, shownTrim, strayMics, visibleScenes, type CheckState } from "../../../server/logic.ts";
 import { AVATAR_PALETTE, FX_AMOUNTS, type Character, type FxAmount, type Runtime, type SoundScene, type SoundShow } from "../../../server/model.ts";
 import { cmd, useOp } from "../lib/store.ts";
 import { ask, Avatar, Icon, MeterBar, SideList, cx } from "../lib/ui.tsx";
@@ -155,6 +155,7 @@ function SceneRun({ show, rt, scene, active, pending, strays, openFx, openMusic 
           </div>
           <h1 className="mt-1 text-[38px] leading-[1.1] font-black">{scene.name}</h1>
           {cast.length > 0 && <BackstageStatus show={show} rt={rt} scene={scene} active={active} />}
+          {cast.length > 0 && <LevelsBar show={show} rt={rt} scene={scene} />}
         </div>
         <div className="flex flex-wrap gap-3">
           <MusicButton show={show} rt={rt} onClick={openMusic} />
@@ -255,7 +256,7 @@ function SceneRun({ show, rt, scene, active, pending, strays, openFx, openMusic 
 
       <section aria-label="Mics in this scene" className="grid" style={{ gridTemplateColumns: `repeat(auto-fill, minmax(${crowded ? 200 : 270}px, 1fr))`, gap: crowded ? 12 : 18 }}>
         {cast.map(({ char, mic }) => (
-          <MicCard key={char.id} show={show} rt={rt} char={char} mic={mic} crowded={crowded} pending={mic != null ? pending[mic] : undefined} openFx={openFx} />
+          <MicCard key={char.id} show={show} rt={rt} scene={scene} char={char} mic={mic} crowded={crowded} pending={mic != null ? pending[mic] : undefined} openFx={openFx} />
         ))}
         {!cast.length && <div className="text-lg font-extrabold text-ghost">Nobody in this scene has a mic. Set the cast in Build.</div>}
       </section>
@@ -290,7 +291,7 @@ function NextSignal({ show, rt }: { show: SoundShow; rt: Runtime }) {
   );
 }
 
-function MicCard({ show, rt, char, mic, crowded, pending, openFx }: { show: SoundShow; rt: Runtime; char: Character; mic: number | null; crowded: boolean; pending: boolean | undefined; openFx: (w: { char: Character; mic: number }) => void }) {
+function MicCard({ show, rt, scene, char, mic, crowded, pending, openFx }: { show: SoundShow; rt: Runtime; scene: SoundScene; char: Character; mic: number | null; crowded: boolean; pending: boolean | undefined; openFx: (w: { char: Character; mic: number }) => void }) {
   const live = mic != null ? micLive(show, rt, mic) : undefined;
   const fx = mic != null ? rt.fx[mic] : undefined;
   const preset = fx ? presetById(show, fx.preset) : null;
@@ -298,6 +299,10 @@ function MicCard({ show, rt, char, mic, crowded, pending, openFx }: { show: Soun
   const meter = mic != null && rt.meters !== null ? meterRaw : null;
   const signal = mic != null && rt.signal ? rt.signal[mic] : undefined;
   const recording = mic != null && rt.rec.open.some((o) => o.key === `m:${mic}`);
+  const recall = useOp((s) => s.settings!.recallLevels);
+  const saved = scene.levels?.[char.id];
+  const trim = recall ? shownTrim(show, rt, scene, char.id) : 0;
+  const isLive = scene.id === rt.activeSceneId;
   let flag = "";
   if (mic == null) flag = "No mic: assign one backstage";
   else if (pending !== undefined) flag = `Waiting for the desk: ${pending ? "live" : "mute"}`;
@@ -329,6 +334,11 @@ function MicCard({ show, rt, char, mic, crowded, pending, openFx }: { show: Soun
                 REC
               </span>
             )}
+            {saved !== undefined && (
+              <span className="inline-flex items-center rounded-full bg-chip px-2.5 py-1 text-[13px] font-black text-muted" title="Saved level for this scene">
+                SAVED {fmtDb(saved)}
+              </span>
+            )}
             {preset && fx && (
               <span className="inline-flex items-center rounded-full bg-violet-bg px-2.5 py-1 text-[13px] font-black text-violet-text">
                 {preset.name}
@@ -338,6 +348,18 @@ function MicCard({ show, rt, char, mic, crowded, pending, openFx }: { show: Soun
           </span>
         </span>
       </button>
+      {trim !== 0 && (
+        <button
+          type="button"
+          title={isLive && saved !== undefined ? `Clear: back to the saved level (${fmtDb(saved)} dB)` : "Clear the trim"}
+          aria-label={`Clear ${char.name}'s trim (${fmtDb(trim)} dB tonight)`}
+          onClick={() => void clearTrim(char, isLive && saved !== undefined)}
+          className="inline-flex items-center gap-1.5 self-start rounded-full bg-cyan-bg px-3 py-1 text-[13px] font-black text-cyan-text"
+        >
+          {fmtDb(trim)} dB tonight
+          <Icon name="close" size={12} stroke={3} />
+        </button>
+      )}
       {mic != null && rt.meters !== null && <MeterBar value={meter ?? 0} on={on} />}
       {flag && (
         <div className="flex items-center gap-2 rounded-[14px] bg-amber-bg px-3 py-[9px] text-sm font-black text-[#FFC970]">
@@ -348,6 +370,49 @@ function MicCard({ show, rt, char, mic, crowded, pending, openFx }: { show: Soun
       {mic != null && <LiveToggle live={live} mic={mic} name={char.name} pad={sz.btnPad} size={sz.btn} />}
     </div>
       {mic != null && <Fader name={char.name} level={fader} live={on} narrow={crowded} onSend={(db) => void cmd("level", { who: mic, db })} />}
+    </div>
+  );
+}
+
+async function clearTrim(char: Character, movesFader: boolean) {
+  if (movesFader && !(await ask(`Put ${char.name} back to their saved level now? Their fader moves on the desk.`, { ok: "Back to saved", danger: false }))) return;
+  void cmd("trims.clear", { character: char.id });
+}
+
+/**
+ * Under the scene title: Save levels (each cast member's fader as the desk has it now, recalled when the scene goes
+ * live), when they were saved, and Clear all trims while any are carried.
+ */
+function LevelsBar({ show, rt, scene }: { show: SoundShow; rt: Runtime; scene: SoundScene }) {
+  const recall = useOp((s) => s.settings!.recallLevels);
+  const at = scene.levelsAt ? new Date(scene.levelsAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "";
+  const anyTrim = recall && (Object.keys(rt.trims).length > 0 || scene.cast.some((id) => shownTrim(show, rt, scene, id) !== 0));
+  const save = async () => {
+    if (scene.levels && !(await ask(`Replace scene ${scene.code}'s saved levels with the faders as they are now?`, { ok: "Save levels", danger: false }))) return;
+    void cmd("scene.saveLevels", { scene: scene.id });
+  };
+  const clearAll = async () => {
+    if (!(await ask("Clear tonight's trims for everyone? Anyone in the live scene with a saved level goes back to it on the desk.", { ok: "Clear all trims", danger: false }))) return;
+    void cmd("trims.clear");
+  };
+  return (
+    <div className="mt-2.5 flex flex-wrap items-center gap-2.5">
+      <button type="button" onClick={() => void save()} className="inline-flex items-center gap-2 rounded-full border-2 border-line2 px-3.5 py-1 text-[15px] font-black text-soft">
+        Save levels
+      </button>
+      {scene.levels ? (
+        <span className="text-[15px] font-black text-muted">
+          Levels saved {at}
+          {!recall && " · recall is off (Settings → General)"}
+        </span>
+      ) : (
+        <span className="text-[15px] font-black text-ghost">No levels saved: the faders stay where they are when it goes live</span>
+      )}
+      {anyTrim && (
+        <button type="button" onClick={() => void clearAll()} className="rounded-full border-2 border-cyan-text px-3.5 py-1 text-[15px] font-black text-cyan-text">
+          Clear all trims
+        </button>
+      )}
     </div>
   );
 }

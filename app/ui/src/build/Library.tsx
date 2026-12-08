@@ -283,6 +283,7 @@ interface Report {
   removed: string[];
   kept: number;
   showName: string;
+  deleted?: string[];
 }
 
 export function ImportDialog({ onClose }: { onClose: () => void }) {
@@ -290,6 +291,10 @@ export function ImportDialog({ onClose }: { onClose: () => void }) {
   const [busy, setBusy] = useState(false);
   const [report, setReport] = useState<Report | null>(null);
   const [path, setPath] = useState("");
+  const show = useOp((s) => s.show);
+  // Defaults follow the show: once imported top level only, it stays that way.
+  const [topLevel, setTopLevel] = useState(() => !!show?.scenes.some((s) => s.aliases?.length));
+  const [replace, setReplace] = useState(false);
   const file = useRef<HTMLInputElement>(null);
   useEffect(() => {
     void cmd<Sources>("import.sources").then(setSrc, () => {});
@@ -297,7 +302,11 @@ export function ImportDialog({ onClose }: { onClose: () => void }) {
   const run = async (args: Record<string, unknown>) => {
     setBusy(true);
     try {
-      setReport(await cmd<Report>("import.livestage", args));
+      if (replace) {
+        const dry = await cmd<Report>("import.livestage", { ...args, topLevel, replace, dryRun: true });
+        if (dry.deleted?.length && !(await ask(`Delete ${dry.deleted.length} scene${dry.deleted.length === 1 ? "" : "s"} LiveStage no longer has (${dry.deleted.slice(0, 12).join(", ")}${dry.deleted.length > 12 ? "…" : ""}), with their cast and cues?`, { ok: "Delete and import" }))) return;
+      }
+      setReport(await cmd<Report>("import.livestage", { ...args, topLevel, replace }));
     } catch {
       /* toast shown */
     } finally {
@@ -313,7 +322,25 @@ export function ImportDialog({ onClose }: { onClose: () => void }) {
             <Icon name="close" stroke={2.8} />
           </button>
         </div>
-        <span className="text-[15px] font-extrabold text-muted">Scenes keep their cast and cues; new scenes are added; scenes LiveStage no longer has are marked, not deleted.</span>
+        <span className="text-[15px] font-extrabold text-muted">Scenes keep their cast and cues; new scenes are added; scenes LiveStage no longer has are marked, not deleted (unless you tick below).</span>
+        {!report && (
+          <div className="flex flex-col gap-2 rounded-[18px] bg-well p-4">
+            <label className="flex items-start gap-3 text-[15px] font-extrabold">
+              <input type="checkbox" className="mt-0.5 size-5 shrink-0 accent-[#B8F25C]" checked={topLevel} onChange={(e) => setTopLevel(e.target.checked)} />
+              <span>
+                Top-level scenes only
+                <span className="block text-[13px] text-muted">One scene per LiveStage group (1, 2, 3…), not 2.1, 2.2… LiveStage cues for any scene in a group still reach it.</span>
+              </span>
+            </label>
+            <label className="flex items-start gap-3 text-[15px] font-extrabold">
+              <input type="checkbox" className="mt-0.5 size-5 shrink-0 accent-[#B8F25C]" checked={replace} onChange={(e) => setReplace(e.target.checked)} />
+              <span>
+                Replace: delete scenes LiveStage no longer has
+                <span className="block text-[13px] text-muted">Asks first, with the list. The live scene is never deleted.</span>
+              </span>
+            </label>
+          </div>
+        )}
         {report ? (
           <div className="flex flex-col gap-2 rounded-[20px] bg-well p-5 text-base font-extrabold">
             <span className="text-xl font-black">“{report.showName}”</span>
@@ -321,7 +348,7 @@ export function ImportDialog({ onClose }: { onClose: () => void }) {
             <span className="text-soft">
               {report.kept} kept{report.updated.length ? `, ${report.updated.length} renamed or renumbered` : ""}
             </span>
-            {report.removed.length > 0 && <span className="text-amber-text">Gone from LiveStage: {report.removed.join(", ")}</span>}
+            {report.deleted?.length ? <span className="text-soft">Deleted (no longer in LiveStage): {report.deleted.length}</span> : report.removed.length > 0 && <span className="text-amber-text">Gone from LiveStage: {report.removed.join(", ")}</span>}
             <button type="button" onClick={onClose} className="mt-2 h-14 rounded-[18px] bg-text text-lg font-black text-ink">
               Done
             </button>

@@ -82,6 +82,8 @@ export interface LiveFile {
   fx: Record<string, { preset: string; amount: "light" | "medium" | "full" }>;
   /** Send levels from before an effect took them over, per mic → send key, so clearing puts them back. */
   bases: Record<string, Record<string, number>>;
+  /** Tonight's running level trims per character (dB), see Runtime.trims. */
+  trims?: Record<string, number>;
   savedAt: number;
 }
 
@@ -91,7 +93,7 @@ export function loadLive(): LiveFile | null {
     if (!raw || typeof raw !== "object") return null;
     // Older than a day: a previous show, not this one.
     if (Date.now() - (raw.savedAt ?? 0) > 24 * 3600 * 1000) return null;
-    return { activeSceneId: raw.activeSceneId ?? null, nextSceneId: raw.nextSceneId ?? null, nextPinned: !!raw.nextPinned, cue: raw.cue ?? -1, fx: raw.fx ?? {}, bases: raw.bases ?? {}, savedAt: raw.savedAt };
+    return { activeSceneId: raw.activeSceneId ?? null, nextSceneId: raw.nextSceneId ?? null, nextPinned: !!raw.nextPinned, cue: raw.cue ?? -1, fx: raw.fx ?? {}, bases: raw.bases ?? {}, trims: Object.fromEntries(Object.entries(raw.trims ?? {}).filter((e): e is [string, number] => typeof e[1] === "number" && Number.isFinite(e[1]))), savedAt: raw.savedAt };
   } catch {
     return null;
   }

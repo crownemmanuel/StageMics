@@ -331,6 +331,13 @@ export function GeneralPage({ onImport }: { onImport: () => void }) {
           </label>
           <span className="text-sm font-extrabold text-muted">Off: only this computer can run the mics. The backstage page always works from phones.</span>
         </Card>
+        <Card title="Mic levels">
+          <label className="flex items-center gap-3 text-[15px] font-extrabold">
+            <input type="checkbox" className="size-5 accent-[#B8F25C]" checked={settings.recallLevels} onChange={(e) => void cmd("settings.levels", { recall: e.target.checked })} />
+            Recall saved mic levels when a scene goes live
+          </label>
+          <span className="text-sm font-extrabold text-muted">Save levels on a scene in Show mode. When it goes live, each person's fader is set to their saved level plus tonight's trim (how far you moved them in their last scene). Later cues leave the faders alone; music channels are LiveStage's.</span>
+        </Card>
         <NetworkCard />
         <ShaderCard />
         <Card title="App">

@@ -75,16 +75,19 @@ A first start seeds a demo show (the mock-up's cast and scenes). **Import from L
 
 What a card shows is what the **desk** reports: if someone mutes a channel on the surface, the card follows. While the desk link is down the screen says so, and mic changes wait and go out the moment it is back.
 
+**Saved levels**: **Save levels** under the scene title stores each cast member's fader as the desk reports it now, **per character** (Mary's level follows Mary onto another pack), and shows "Levels saved 20:14"; each card then shows **SAVED +2**. Saving again asks first. When the scene goes live (Activate, LiveStage's `scene/activate` or a `cue/go` into it, an agent) each of them gets their saved level plus their **trim**; cast members with nothing saved, and the music / extra channels, are left alone. Later cues in the same scene never move a fader, so rides within a scene stay. The **trim** is tonight's correction: when a scene is left (another goes live, or End scene), for everyone with a saved level there, trim = where their fader is now − that saved level. Mary saved at 0 dB in scene 1 and pulled to −3 dB during it comes into scene 2 (saved +2 dB) at −1 dB. One fader step (about half a dB) or less is no trim, it stops at ±12 dB, and a fader pulled right down (or not known) changes nothing. Cards show it as **−3 dB tonight**: tap to clear it (in the live scene that puts the person back to their saved level on the desk, after asking); **Clear all trims** under the scene title does everyone. Saving levels in the live scene makes them what is heard: those people's trims go. Trims are kept in `live.json` across a restart and start empty on a new day. Settings → General → **Mic levels** turns the recall off (on by default); with it off nothing is recalled and no trims change.
+
 With the Dante input running (Build → Dante audio), each card has a level meter, a **REC** tag while the mic is being recorded, and "No signal — check the pack" when its pack sends nothing. While a scene is live, a line under the cues says whether the **next** scene's packs are all sending, or names the silent ones in amber so someone can check them before it starts. The backstage phones show "NO SIGNAL · CHECK PACK" or "● SENDING" next to each person. The top bar shows **Dante** (lime: audio coming in) and, while recording, a red **REC 0:42:13** pill (amber when something needs a look) that opens the Recorder. With no Dante input nothing that needs audio is shown.
 
 **Build mode**: the scene's cast (add / remove), the cue grid (rows = cues, columns = cast, ON / OFF cells, effect and trigger columns, add / reorder / delete), characters (name, male / female placeholder, photo upload, default mic, colour), effect presets, Dante audio, and **Import scenes from LiveStage**.
 
-**Settings** (the gear right of Build, `#settings`): **General** (show name and LiveStage import, this computer, network control (OSC), Shader video recorder, app version and updates, log), **Desk & mics** (`#settings/desk`: desk connection, the dry run / dLive desk switch, the mic → desk input table, add mic) and **Backstage** (`#settings/backstage`: QR code, cloud sync). The top bar's **dLive** pill opens Desk & mics; the **Video** pill opens General. Old `#build/desk`, `#build/backstage` and `#build/settings` links land on the same pages.
+**Settings** (the gear right of Build, `#settings`): **General** (show name and LiveStage import, this computer, mic levels recall, network control (OSC), Shader video recorder, app version and updates, log), **Desk & mics** (`#settings/desk`: desk connection, the dry run / dLive desk switch, the mic → desk input table, add mic) and **Backstage** (`#settings/backstage`: QR code, cloud sync). The top bar's **dLive** pill opens Desk & mics; the **Video** pill opens General. Old `#build/desk`, `#build/backstage` and `#build/settings` links land on the same pages.
 
 ## Rules the app follows
 
 - A cue lists who is live; everyone else in the scene's cast is muted. Mics not in the cast are left alone (the stray banner shows them).
-- Applying a cue mutes first, then sets effects, then opens mics. Activating another scene also mutes the previous scene's mics that the new one does not use and clears their effects.
+- Applying a cue mutes first, then (only when the scene goes live) sets saved levels, then effects, then opens mics: a mic the cue mutes is muted before its fader moves, and a mic it opens has its level first. Activating another scene also mutes the previous scene's mics that the new one does not use and clears their effects. Someone live in both scenes on the same mic has their fader moved while open, as an engineer would at the change.
+- Saved levels that cannot be written while the desk link is down wait like mutes and go out when it is back (mutes first, then levels, then unmutes); so do recalled levels written in the 20 s before a link was found dead.
 - **End scene** mutes the active scene's mics and clears effects. **MUTE ALL** mutes all 12. Both write the mutes at once (nothing waits on fades or the network) and fire on the button's press, not its release; MUTE ALL goes over the WebSocket and over HTTP as well.
 - A backstage mic swap in the live scene re-applies the current cue so the right people stay live, and mutes a mic nobody in the scene wears any more.
 - Effects: each preset is a list of sends from the mic's channel into FX sends at a dB level, with fade in / out. Amount: Light −10 dB, Medium as set, Full +6 dB (clamped to +10). Fades step the send level about 20 times a second. Clearing puts each send back to the level it had before the effect took it (remembered, also across a restart; −∞ if unknown).
@@ -253,10 +256,12 @@ The app serves MCP itself at **`http://127.0.0.1:1450/mcp`** (streamable HTTP, s
 | --- | --- | --- |
 | `status` | read-only | Desk link, active scene / cue, every mic's live state as the desk reports it, effects, LiveStage and sync |
 | `list_scenes` | read-only | Scenes with code, id, cast with mics, cue labels |
-| `activate_scene` | live | Activate a scene (first cue) |
+| `activate_scene` | live | Activate a scene (first cue, saved levels plus trims) |
 | `cue_go` | live | Apply one cue |
 | `next_cue` | live | Next cue of the active scene |
 | `end_scene` | live | Mute the active scene's mics and leave it |
+| `save_scene_levels` | | Save a scene's mic levels (each cast member's fader now, per character); reads the desk only |
+| `clear_trims` | live | Forget tonight's trims (one character or everyone); anyone in the live scene with a saved level goes back to it |
 | `mic` | live | One mic live or muted |
 | `fx` | live | Voice effect on one mic |
 | `panic` | live, destructive | Mute every mic |
@@ -290,7 +295,7 @@ Every command (`app/server/spec.ts`) goes through `Engine.run()` in `app/server/
 ## Safety notes
 
 - A fresh install starts in **dry run**: nothing reaches a console until someone chooses "dLive desk" (and confirms the address).
-- The app only ever writes mutes of the 12 mic inputs and send levels from those inputs into the presets' FX sends. It never sends faders, names, colours or scene recalls.
+- The app only ever writes mutes of the mic inputs, send levels from those inputs into the presets' FX sends, and faders: a mic's when the operator moves it (Show mode) or when a scene with saved levels goes live, an extra channel's when the operator sets it. It never sends names, colours or scene recalls. Save levels only reads.
 - The Dante input, the signal alerts and the recorder only read audio; they never send anything to the desk.
 - Everything else it sends is a question (names, mutes, faders, send levels), including a heartbeat every 4 s that notices a dead link within ~13 s and reconnects with backoff (0.5 s … 10 s). Mutes and unmutes written in the 20 s before a link was found dead may not have arrived, so they wait ("Waiting for the desk") and go out again when it is back. The same goes for effect send levels: an effect cleared (or set) while the desk is away is put right on the desk when it returns.
 - The desk reports every change on every channel. Only the mics, the extra channels and what the effect presets use are followed; the rest is ignored, and the screens get at most one state update every 40 ms, so someone riding faders all show does not slow the operator screen.

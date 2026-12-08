@@ -16,6 +16,8 @@ export interface IncomingScene {
   name: string;
   order: number;
   group: { id: string; name: string } | null;
+  /** Top-level import: the LiveStage scenes this one stands for. */
+  aliases?: string[];
 }
 export interface Incoming {
   showName: string;
@@ -150,6 +152,30 @@ export interface MergeReport {
   showName: string;
 }
 
+/**
+ * Top level only: one scene per LiveStage group (the group's id and name, numbered 1, 2, 3…), standing for
+ * every scene in it; a scene outside any group stays itself. Cues from LiveStage name a scene inside a group:
+ * its id is in `aliases`, so it still finds the group's scene.
+ */
+export function topLevelOnly(inc: Incoming): Incoming {
+  const out: IncomingScene[] = [];
+  const byGroup = new Map<string, IncomingScene>();
+  for (const s of [...inc.scenes].sort((a, b) => a.order - b.order)) {
+    if (!s.group) {
+      out.push({ id: s.id, code: String(out.length + 1), name: s.name, order: out.length + 1, group: null });
+      continue;
+    }
+    const g = byGroup.get(s.group.id);
+    if (g) g.aliases!.push(s.id);
+    else {
+      const sc: IncomingScene = { id: s.group.id, code: String(out.length + 1), name: s.group.name || s.name, order: out.length + 1, group: null, aliases: [s.id] };
+      byGroup.set(s.group.id, sc);
+      out.push(sc);
+    }
+  }
+  return { ...inc, scenes: out };
+}
+
 /** Merge an import into a show (a new object; the caller swaps it in). */
 export function mergeImport(show: SoundShow, inc: Incoming): { show: SoundShow; report: MergeReport } {
   const next: SoundShow = structuredClone(show);
@@ -166,10 +192,15 @@ export function mergeImport(show: SoundShow, inc: Incoming): { show: SoundShow; 
     if (cur) {
       if (cur.name !== s.name || cur.code !== s.code || cur.removed) report.updated.push(s.code);
       Object.assign(cur, { code: s.code, name: s.name, group: s.group, source: "livestage", removed: false });
+      if (s.aliases) cur.aliases = s.aliases;
+      else delete cur.aliases;
       report.kept++;
       out.push(cur);
     } else {
-      const sc: SoundScene = { id: s.id, code: s.code, name: s.name, order: 0, group: s.group, source: "livestage", removed: false, cast: [], mics: {}, micsAt: 0, cues: [], checked: null };
+      const sc: SoundScene = { id: s.id, code: s.code, name: s.name, order: 0, group: s.group, source: "livestage", removed: false, cast: [], mics: {}, micsAt: 0, cues: [], checked: null, ...(s.aliases ? { aliases: s.aliases } : {}) };
+      // A new group scene takes the cast and cues already built on one of its scenes (the first that has some).
+      const from = s.aliases?.map((id) => byId.get(id)).find((x) => x && (x.cues.length || x.cast.length));
+      if (from) Object.assign(sc, { cast: [...from.cast], mics: { ...from.mics }, micsAt: from.micsAt, cues: structuredClone(from.cues), checked: from.checked });
       report.added.push(s.code);
       out.push(sc);
     }

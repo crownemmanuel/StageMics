@@ -3,7 +3,8 @@
 // everyone. The desk's own reports (DliveParser events) are the truth for what is live.
 //
 // Mute safety: mutes are written synchronously before anything that can wait (fades, network). Applying a
-// cue mutes first, then sets effects, then opens mics. Panic and End scene never wait on anything.
+// cue mutes first, then sets saved levels (only when a scene goes live), then effects, then opens mics.
+// Panic and End scene never wait on anything.
 //
 // The Dante audio input (audio.ts) and the recorder (recorder.ts) hang off the engine: they read what it
 // says is live and never write to the desk. The recorder follows every change after it is applied (flush).
@@ -16,11 +17,12 @@ import { AudioInput, listDevices } from "./audio.ts";
 import { DeskLink } from "./desk.ts";
 import { testDesk } from "./deskTest.ts";
 import { UserError } from "./errors.ts";
+import type { MicTarget } from "./logic.ts";
 import {
-  assignMic, backstageView, castWithMics, charById, cueTargets, detectMicsFromNames, effectiveMic, effectiveMics, micLive, micSig, nextSceneFor, sceneCheckState, presetById, presetChannels, resolvePreset, resolveScene, resolveWho, sceneById, sendDb, visibleScenes,
+  assignMic, backstageView, castWithMics, charById, charFader, cueTargets, fmtDb, trimFrom, detectMicsFromNames, effectiveMic, effectiveMics, micLive, micSig, nextSceneFor, sceneCheckState, presetById, presetChannels, resolvePreset, resolveScene, resolveWho, sceneById, sendDb, visibleScenes,
 } from "./logic.ts";
 import {
-  AVATAR_PALETTE, FX_AMOUNTS, chKey, micInput, migrateShow, sendKey, uid,
+  AVATAR_PALETTE, FX_AMOUNTS, chKey, clampLevelDb, micInput, migrateShow, sendKey, uid,
   type Cue, type CueTrigger, type DeskStatus, type EffectPreset, type FxAmount, type FxChoice, type MeterFrame, type Runtime, type Settings, type SoundScene, type SoundShow,
 } from "./model.ts";
 import { Recorder } from "./recorder.ts";
@@ -113,6 +115,9 @@ export class Engine {
    */
   private pendingSends = new Map<string, { from: DliveChannel; to: DliveChannel; level: number }>();
   private recentSends = new Map<string, { from: DliveChannel; to: DliveChannel; level: number; at: number }>();
+  /** The same for faders set by a saved-level recall (mic → level byte). */
+  private pendingLevels = new Map<number, number>();
+  private recentLevels = new Map<number, { level: number; at: number }>();
   /** Desk channels the screens and the rules use (see `watched`), for the show as it was at `watchedAt`. */
   private watchedSet: { show: SoundShow; at: number; all: Set<string>; mics: Set<string> } | null = null;
   private slowLogs = new Map<string, { at: number; msg: string | null; timer: ReturnType<typeof setTimeout> | null }>();
@@ -152,6 +157,7 @@ export class Engine {
       signal: null,
       rec: null!,
       shader: null!,
+      trims: { ...(live?.trims ?? {}) },
     };
     this.rec = new Recorder({
       show: () => this.show,
@@ -247,6 +253,7 @@ export class Engine {
           next: sc.id === nextSceneFor(this.show, this.rt) || undefined, check: sc.cast.length ? sceneCheckState(this.show, sc) : undefined, checkedBy: sc.checked?.by,
           cast: castWithMics(this.show, sc).map((c) => ({ id: c.char.id, name: c.char.name, mic: c.mic })),
           cues: sc.cues.map((q, i) => `Q${i + 1} ${q.label}${q.trigger.kind === "livestage" ? " (LiveStage)" : ""}`),
+          levels: sc.levels ? Object.fromEntries(Object.entries(sc.levels).map(([id, db]) => [charById(this.show, id)?.name ?? id, db])) : undefined,
         }));
 
       // ---- show running
@@ -264,6 +271,22 @@ export class Engine {
       }
       case "scene.end":
         return this.endScene();
+      case "scene.saveLevels":
+        return this.saveLevels(this.scene(a));
+      case "scene.clearLevels": {
+        const sc = this.scene(a);
+        delete sc.levels;
+        delete sc.levelsAt;
+        this.ev.log(`saved levels cleared for scene ${sc.code}`);
+        return this.touch();
+      }
+      case "trims.clear":
+        return this.clearTrims(a.character === undefined || a.character === null || a.character === "" ? null : s(a, "character"));
+      case "settings.levels":
+        if (a.recall !== undefined) this.settings.recallLevels = b(a, "recall");
+        this.dirty.settings = true;
+        this.ev.log(`saved mic levels ${this.settings.recallLevels ? "recalled" : "not recalled"} when a scene goes live`);
+        return { recall: this.settings.recallLevels };
       case "cue.go": {
         const sc = a.scene !== undefined && a.scene !== "" ? this.scene(a) : this.activeScene() ?? this.selectedScene();
         if (!sc) throw new UserError("No scene: pass scene, or activate one first");
@@ -628,6 +651,7 @@ export class Engine {
         this.show.mics.pop();
         this.configureAudio();
         this.pending.delete(last.n);
+        this.pendingLevels.delete(last.n);
         delete this.rt.fx[last.n];
         this.dirty.runtime = true;
         this.ev.log(`removed mic ${last.n}`);
@@ -656,6 +680,8 @@ export class Engine {
         this.recent.clear();
         this.recentSends.clear();
         this.pendingSends.clear();
+        this.recentLevels.clear();
+        this.pendingLevels.clear();
         this.desk.configure(d);
         if (d.mode === "dry") this.seedDry();
         this.dirty.settings = true;
@@ -906,8 +932,11 @@ export class Engine {
     }
     const targets = [...byMic.values()];
     const mine = new Set(targets.map((t) => t.mic));
-    // Leaving another scene: its mics that this scene does not use are muted and lose their effects.
+    // Leaving another scene: its mics that this scene does not use are muted and lose their effects. How far
+    // the operator moved its cast from their saved levels is read first, before any fader moves.
     const prev = this.activeScene();
+    const entering = !prev || prev.id !== sc.id;
+    if (prev && entering) this.updateTrims(prev);
     if (prev && prev.id !== sc.id) {
       for (const id of prev.cast) {
         const m = effectiveMic(this.show, prev, id);
@@ -916,9 +945,11 @@ export class Engine {
       for (const m of Object.keys(this.rt.fx).map(Number)) if (!mine.has(m)) this.setFx(m, null);
     }
     for (const t of targets) if (!t.live) this.setMute(t.mic, true);
+    // Saved levels only when the scene goes live, after the mutes: later cues leave the operator's rides alone.
+    if (entering) this.recallLevels(sc, targets);
     for (const t of targets) this.setFx(t.mic, t.fx);
     for (const t of targets) if (t.live) this.setMute(t.mic, false);
-    if (!prev || prev.id !== sc.id) {
+    if (entering) {
       // The scene backstage was checking went live (or another did): backstage moves on to the one after it.
       if (!this.rt.nextPinned || this.rt.nextSceneId === sc.id) {
         this.rt.nextSceneId = null;
@@ -959,6 +990,7 @@ export class Engine {
   private endScene() {
     const sc = this.activeScene();
     if (!sc) return { ended: null };
+    this.updateTrims(sc);
     const mics = new Set<number>();
     for (const id of sc.cast) {
       const m = effectiveMic(this.show, sc, id);
@@ -970,6 +1002,118 @@ export class Engine {
     this.rt.cue = -1;
     this.dirty.runtime = true;
     return { ended: sc.id, muted: [...mics] };
+  }
+
+  // ---------------------------------------------------------------- saved levels and tonight's trims
+
+  /** Save levels: each cast member's fader as the desk reports it now, per character. */
+  private saveLevels(sc: SoundScene) {
+    if (this.settings.desk.mode === "desk" && !this.desk.connected) throw new UserError("The desk is not connected: its fader levels are not known");
+    const levels: Record<string, number> = {};
+    const skipped: string[] = [];
+    for (const id of sc.cast) {
+      const fader = charFader(this.show, this.rt, sc, id);
+      if (fader === undefined) skipped.push(charById(this.show, id)?.name ?? id);
+      else levels[id] = clampLevelDb(levelToDb(fader));
+    }
+    if (!Object.keys(levels).length) throw new UserError(sc.cast.length ? "The desk has not reported these mics' faders yet" : `Scene ${sc.code} has no cast`);
+    sc.levels = levels;
+    sc.levelsAt = Date.now();
+    // In the live scene the saved level is now what is heard: no trim against it for these people.
+    if (sc.id === this.rt.activeSceneId) for (const id of Object.keys(levels)) delete this.rt.trims[id];
+    this.dirty.runtime = true;
+    const named = Object.entries(levels).map(([id, db]) => `${charById(this.show, id)?.name ?? id} ${fmtDb(db)}`);
+    this.ev.log(`levels saved for scene ${sc.code}: ${named.join(", ")}${skipped.length ? ` (not known: ${skipped.join(", ")})` : ""}`);
+    this.touch();
+    return { scene: sc.id, saved: Object.fromEntries(Object.entries(levels).map(([id, db]) => [charById(this.show, id)?.name ?? id, db])), skipped };
+  }
+
+  /**
+   * Leaving a scene: for each cast member with a saved level there, how far their fader is from it now becomes
+   * their trim for the next scenes (small moves are none). A fader pulled right down or unknown changes nothing.
+   */
+  private updateTrims(left: SoundScene) {
+    if (!this.settings.recallLevels || !left.levels) return;
+    const said: string[] = [];
+    for (const id of left.cast) {
+      const mic = effectiveMic(this.show, left, id);
+      // A recall that never reached the desk: what it reports is not the operator's doing.
+      if (mic == null || this.pendingLevels.has(mic)) continue;
+      const t = trimFrom(charFader(this.show, this.rt, left, id), left.levels[id]);
+      if (t === null || t === (this.rt.trims[id] ?? 0)) continue;
+      if (t === 0) delete this.rt.trims[id];
+      else this.rt.trims[id] = t;
+      said.push(`${charById(this.show, id)?.name ?? id} ${t ? fmtDb(t) + " dB" : "none"}`);
+    }
+    if (said.length) {
+      this.dirty.runtime = true;
+      this.ev.log(`trims after scene ${left.code}: ${said.join(", ")}`);
+    }
+  }
+
+  /** A scene goes live: each cast member with a saved level gets it plus their trim (one target per mic). */
+  private recallLevels(sc: SoundScene, targets: MicTarget[]) {
+    if (!this.settings.recallLevels || !sc.levels) return;
+    const said: string[] = [];
+    for (const t of targets) {
+      const saved = sc.levels[t.charId];
+      if (saved === undefined) continue;
+      const trim = saved <= -54 ? 0 : this.rt.trims[t.charId] ?? 0;
+      // A trim never turns a mic off: it stops at the fader's lowest step.
+      const level = saved <= -54 ? 0 : Math.max(1, dbToLevel(Math.min(10, saved + trim)));
+      this.writeLevel(t.mic, level);
+      said.push(`${charById(this.show, t.charId)?.name ?? t.charId} ${fmtDb(levelToDb(level))}${trim ? ` (${fmtDb(saved)} ${fmtDb(trim)})` : ""}`);
+    }
+    if (said.length) this.ev.log(`levels for scene ${sc.code}: ${said.join(", ")}`);
+  }
+
+  /** Forget tonight's trims (one character or all); anyone in the live scene with a saved level goes back to it. */
+  private clearTrims(ref: string | null) {
+    let ids: string[];
+    if (ref === null) ids = Object.keys(this.rt.trims);
+    else {
+      const c = charById(this.show, ref) ?? this.show.characters.find((x) => x.name.toLowerCase() === ref.toLowerCase());
+      if (!c) throw new UserError(`No character "${ref}"`);
+      ids = [c.id];
+    }
+    const sc = this.activeScene();
+    const reset: string[] = [];
+    if (sc?.levels && this.settings.recallLevels) {
+      const targets = cueTargets(this.show, sc, Math.max(0, this.rt.cue)).filter((t) => (ref === null || ids.includes(t.charId)) && sc.levels![t.charId] !== undefined);
+      for (const t of targets) {
+        const saved = sc.levels[t.charId];
+        // Only someone moved off their saved level (a fader pulled right down stays down).
+        if (!trimFrom(charFader(this.show, this.rt, sc, t.charId), saved)) continue;
+        this.writeLevel(t.mic, dbToLevel(saved));
+        reset.push(charById(this.show, t.charId)?.name ?? t.charId);
+      }
+    }
+    const cleared = ids.filter((id) => this.rt.trims[id] !== undefined);
+    for (const id of ids) delete this.rt.trims[id];
+    this.dirty.runtime = true;
+    this.ev.log(`trims cleared${ref ? ` for ${charById(this.show, ids[0])?.name}` : ""}${reset.length ? `; back to the saved level: ${reset.join(", ")}` : ""}`);
+    return { cleared: cleared.map((id) => charById(this.show, id)?.name ?? id), reset };
+  }
+
+  /** A fader for a recall: waits for the desk like a mute when the link is down. Callers log. */
+  private writeLevel(mic: number, level: number) {
+    const ch = micInput(this.show, mic);
+    if (!ch) return;
+    const st = (this.rt.channels[chKey(ch)] ??= {});
+    this.dirty.runtime = true;
+    if (this.settings.desk.mode === "dry") {
+      st.fader = level;
+      return;
+    }
+    if (st.fader === level && this.desk.connected && !this.pendingLevels.has(mic)) return;
+    if (this.desk.write(dliveFader(this.desk.n, ch, level))) {
+      st.fader = level;
+      this.pendingLevels.delete(mic);
+      this.recentLevels.set(mic, { level, at: Date.now() });
+    } else if (!this.desk.readOnly) {
+      this.pendingLevels.set(mic, level);
+      this.ev.log(`desk not connected: mic ${mic} level ${fmtDb(levelToDb(level))} waits for the desk`);
+    }
   }
 
   /** Mute every mic, now. Works with the desk down too (the mutes go out the moment it is back). */
@@ -1011,6 +1155,9 @@ export class Engine {
     if (!ch) throw new UserError(`No mic ${mic}`);
     const level = dbToLevel(db);
     const st = (this.rt.channels[chKey(ch)] ??= {});
+    // The operator's move is newer than any recalled level still waiting to go out again.
+    this.pendingLevels.delete(mic);
+    this.recentLevels.delete(mic);
     if (this.settings.desk.mode === "dry") st.fader = level;
     else if (this.desk.write(dliveFader(this.desk.n, ch, level))) st.fader = level;
     else throw new UserError("The desk is not connected: the level was not changed");
@@ -1177,13 +1324,28 @@ export class Engine {
     // The same for effect send levels written in that time (a fade that was running keeps overwriting its own).
     for (const [key, w] of this.recentSends) if (w.at >= since && !this.pendingSends.has(key)) this.pendingSends.set(key, { from: w.from, to: w.to, level: w.level });
     this.recentSends.clear();
+    for (const [mic, w] of this.recentLevels) if (w.at >= since && !this.pendingLevels.has(mic) && micInput(this.show, mic)) this.pendingLevels.set(mic, w.level);
+    this.recentLevels.clear();
   }
 
   private onDeskConnected() {
     // What the operator asked for while the desk was away goes out first, then we ask what the desk has.
-    for (const [mic, muted] of [...this.pending]) {
-      this.ev.log(`desk back: sending mic ${mic} ${muted ? "mute" : "unmute"} from while it was away`);
-      this.setMute(mic, muted);
+    // Mutes, then recalled levels, then unmutes: a mic never gets louder while it is open.
+    const waitingMutes = [...this.pending];
+    for (const [mic, muted] of waitingMutes) {
+      if (!muted) continue;
+      this.ev.log(`desk back: sending mic ${mic} mute from while it was away`);
+      this.setMute(mic, true);
+    }
+    const levels = [...this.pendingLevels];
+    if (levels.length) {
+      this.ev.log(`desk back: sending ${levels.length} saved level${levels.length === 1 ? "" : "s"} from while it was away`);
+      for (const [mic, level] of levels) this.writeLevel(mic, level);
+    }
+    for (const [mic, muted] of waitingMutes) {
+      if (muted || this.pending.get(mic) !== false) continue;
+      this.ev.log(`desk back: sending mic ${mic} unmute from while it was away`);
+      this.setMute(mic, false);
     }
     // Effect sends that could not be written while it was away (an effect cleared, a fade's last step).
     const waiting = [...this.pendingSends.values()];
@@ -1288,7 +1450,12 @@ export class Engine {
       const st = (this.rt.channels[key] ??= {});
       if (e.type === "mute") st.muted = e.muted;
       else if (e.type === "name") st.name = e.name;
-      else if (e.type === "fader") st.fader = e.level;
+      else if (e.type === "fader") {
+        st.fader = e.level;
+        // Moved on the surface: a recalled level written before is not sent again over it.
+        const m = this.show.mics.find((x) => e.channel.kind === "input" && x.channel === e.channel.number);
+        if (m) this.recentLevels.delete(m.n);
+      }
       else if (e.type === "colour") st.colour = e.colour;
     }
     this.dirty.runtime = true;
@@ -1383,6 +1550,12 @@ export class Engine {
       shader: this.settings.shader.enabled ? { state: this.rt.shader.state, error: this.rt.shader.error, recording: this.rt.shader.recording, take: this.rt.shader.take?.name ?? null, waiting: this.rt.shader.pending } : null,
       recording: this.rt.rec.state === "recording" ? { name: this.rt.rec.session?.name, writing: this.rt.rec.open.map((o) => o.name), warnings: this.rt.rec.warnings } : null,
       show: { name: this.show.name, scenes: this.show.scenes.length, characters: this.show.characters.length },
+      levels: {
+        recall: this.settings.recallLevels,
+        saved: sc?.levels ? Object.fromEntries(Object.entries(sc.levels).map(([id, db]) => [charById(this.show, id)?.name ?? id, db])) : null,
+        trims: Object.fromEntries(Object.entries(this.rt.trims).map(([id, db]) => [charById(this.show, id)?.name ?? id, db])),
+        waiting: this.pendingLevels.size ? [...this.pendingLevels.keys()] : undefined,
+      },
     };
   }
 
@@ -1469,7 +1642,7 @@ export class Engine {
       this.liveTimer = null;
       try {
         // Most runtime changes (a mute, a level from the desk) change nothing that is kept: no write then.
-        const keep = { activeSceneId: this.rt.activeSceneId, nextSceneId: this.rt.nextSceneId, nextPinned: this.rt.nextPinned, cue: this.rt.cue, fx: this.rt.fx, bases: this.bases };
+        const keep = { activeSceneId: this.rt.activeSceneId, nextSceneId: this.rt.nextSceneId, nextPinned: this.rt.nextPinned, cue: this.rt.cue, fx: this.rt.fx, bases: this.bases, trims: this.rt.trims };
         const json = JSON.stringify(keep);
         if (json === this.lastLiveJson) return;
         saveLive({ ...keep, savedAt: Date.now() });
@@ -1490,7 +1663,7 @@ export class Engine {
       this.saveNow();
     }
     try {
-      saveLive({ activeSceneId: this.rt.activeSceneId, nextSceneId: this.rt.nextSceneId, nextPinned: this.rt.nextPinned, cue: this.rt.cue, fx: this.rt.fx, bases: this.bases, savedAt: Date.now() });
+      saveLive({ activeSceneId: this.rt.activeSceneId, nextSceneId: this.rt.nextSceneId, nextPinned: this.rt.nextPinned, cue: this.rt.cue, fx: this.rt.fx, bases: this.bases, trims: this.rt.trims, savedAt: Date.now() });
     } catch {
       /* best effort */
     }

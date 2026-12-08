@@ -17,7 +17,7 @@ import { SOUND_HTTP_PORT } from "../../shared/soundProtocol.ts";
 import { CloudSync } from "./cloud.ts";
 import { Engine, UserError } from "./engine.ts";
 import { lanAddresses, startHttp, type LogBook } from "./http.ts";
-import { fromBridge, importSources, mergeImport, parseLiveStageShow, readShowPath } from "./importer.ts";
+import { fromBridge, importSources, mergeImport, parseLiveStageShow, readShowPath, topLevelOnly } from "./importer.ts";
 import { OscServer } from "./osc.ts";
 import { DATA_DIR, loadSettings, loadShow } from "./store.ts";
 import { openAppWindow } from "./window.ts";
@@ -44,12 +44,24 @@ try {
 }
 const logBook: LogBook = { lines: [] };
 let pushLog: (l: { at: number; msg: string }) => void = () => {};
+// Whoever started the service (the desktop shell, a terminal) may go away and close our stdout. Writing to it
+// then fails with EPIPE; without these listeners that is an uncaught error, which is logged, which writes to
+// stdout again: a loop that ate a CPU and left the service unable to answer. The log file still gets every line.
+let consoleOk = true;
+process.stdout.on("error", () => (consoleOk = false));
+process.stderr.on("error", () => (consoleOk = false));
 function log(msg: string) {
   const line = { at: Date.now(), msg };
   logBook.lines.push(line);
   if (logBook.lines.length > 300) logBook.lines.splice(0, 100);
   const stamp = new Date(line.at).toLocaleTimeString();
-  console.log(`[sound ${stamp}] ${msg}`);
+  if (consoleOk) {
+    try {
+      console.log(`[sound ${stamp}] ${msg}`);
+    } catch {
+      consoleOk = false;
+    }
+  }
   try {
     appendFileSync(LOG_FILE, `${new Date(line.at).toISOString()} ${msg}\n`);
   } catch {
@@ -127,14 +139,30 @@ engine.hooks.importLiveStage = async (a) => {
     inc = readShowPath(src.local.path);
   }
   if (!inc.scenes.length) throw new UserError("That show has no scenes");
-  if (a.dryRun === true) {
-    const { report } = mergeImport(engine.show, inc);
-    return { dryRun: true, ...report };
+  // Top level only: one scene per LiveStage group. Asked for, or kept from the last import that did it.
+  const topLevel = a.topLevel === true || (a.topLevel === undefined && engine.show.scenes.some((s) => s.aliases?.length));
+  if (topLevel) inc = topLevelOnly(inc);
+  const merged = mergeImport(engine.show, inc);
+  const next = merged.show;
+  const report: typeof merged.report & { deleted?: string[]; topLevel?: boolean } = { ...merged.report, topLevel };
+  // The live scene was one of a group's scenes: it is now that group's scene (nothing is sent to the desk).
+  const live = engine.rt.activeSceneId;
+  const into = live ? next.scenes.find((s) => s.aliases?.includes(live)) : undefined;
+  // Replace: scenes LiveStage no longer has are deleted, not kept as "Gone from LiveStage" (never the live one).
+  if (a.replace === true) {
+    const keep = into ? null : live;
+    report.deleted = next.scenes.filter((s) => s.removed && s.id !== keep).map((s) => s.code);
+    next.scenes = next.scenes.filter((s) => !s.removed || s.id === keep);
+    next.scenes.forEach((s, i) => (s.order = i + 1));
   }
-  const { show: next, report } = mergeImport(engine.show, inc);
+  if (a.dryRun === true) return { dryRun: true, ...report };
+  if (into) {
+    engine.rt.activeSceneId = into.id;
+    engine.rt.selectedSceneId = into.id;
+  }
   engine.replaceShow(next);
   cloud?.reconfigure();
-  log(`imported ${inc.scenes.length} scenes from ${inc.via}: ${report.added.length} new, ${report.updated.length} changed, ${report.removed.length} gone from LiveStage`);
+  log(`imported ${inc.scenes.length} ${topLevel ? "top-level " : ""}scenes from ${inc.via}: ${report.added.length} new, ${report.updated.length} changed, ${report.removed.length} gone from LiveStage${report.deleted ? ` (${report.deleted.length} deleted)` : ""}`);
   return report;
 };
 

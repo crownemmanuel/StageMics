@@ -92,6 +92,18 @@ export interface SoundScene {
   cues: Cue[];
   /** Last backstage "All good" for this scene. */
   checked: SceneCheck | null;
+  /**
+   * Other LiveStage scene ids that mean this scene. A top-level import makes one scene per LiveStage group
+   * (its id is the group's) and lists the group's scenes here, so OSC naming any of them finds it.
+   */
+  aliases?: string[];
+  /**
+   * Saved mic levels (Save levels in Show mode): fader dB per character (not per mic, so it follows them onto
+   * another pack), −54 = off. Recalled when the scene goes live, plus the character's running trim.
+   */
+  levels?: Record<string, number>;
+  /** When `levels` were saved (ms). */
+  levelsAt?: number;
 }
 
 export type FxSendKind = "monoFxSend" | "stereoFxSend";
@@ -192,6 +204,8 @@ export interface Settings {
   recorder: RecorderSettings;
   /** Scene markers to Shader's video recorder (docs/APP.md, "Shader video recorder"). */
   shader: ShaderSettings;
+  /** Set the cast's faders to their saved levels (plus tonight's trims) when a scene goes live. */
+  recallLevels: boolean;
 }
 
 export interface ShaderSettings {
@@ -265,6 +279,11 @@ export interface Runtime {
   signal: Record<string, boolean> | null;
   rec: RecStatus;
   shader: ShaderStatus;
+  /**
+   * Tonight's running trim per character (dB): how far the operator moved them from their saved level in the
+   * last scene they had one, carried into the next scenes' recalled levels. Kept in live.json for the day.
+   */
+  trims: Record<string, number>;
 }
 
 /** One marker event as the screens see it. */
@@ -440,6 +459,12 @@ export const micInput = (show: SoundShow, n: number): DliveChannel | null => {
   const m = show.mics.find((x) => x.n === n);
   return m ? { kind: "input", number: m.channel } : null;
 };
+/** A saved level: fader dB from −54 (off) to +10, to 0.1 dB. */
+export const clampLevelDb = (db: number) => (Number.isFinite(db) ? Math.round(Math.max(-54, Math.min(10, db)) * 10) / 10 : -54);
+/** Trims: at most this far either way, and anything up to one fader step (about half a dB) is no trim. */
+export const TRIM_MAX_DB = 12;
+export const TRIM_MIN_DB = 0.6;
+
 export const isKind = (k: string, list: DliveKind[]) => list.includes(k as DliveKind);
 
 export function uid(prefix: string) {
@@ -504,6 +529,7 @@ export function defaultSettings(): Settings {
     audio: { source: "off", device: "", rate: 0, noSignalDb: -70 },
     recorder: { folder: "", preRollMs: 100, postRollMs: 250 },
     shader: { enabled: false, host: "127.0.0.1", port: 9202, key: "" },
+    recallLevels: true,
   };
 }
 
@@ -601,6 +627,7 @@ export function migrateShow(raw: unknown): SoundShow {
       group: str(g.id) ? { id: str(g.id), name: str(g.name) } : null,
       source: s.source === "livestage" || s.source === "demo" ? s.source : "local",
       removed: s.removed === true,
+      ...(arr(s.aliases).some((a) => typeof a === "string") ? { aliases: arr(s.aliases).filter((a): a is string => typeof a === "string" && !!a) } : {}),
       cast: arr(s.cast).filter((id): id is string => typeof id === "string"),
       mics: Object.fromEntries(Object.entries(obj(s.mics)).filter((e): e is [string, number] => typeof e[1] === "number")),
       micsAt: num(s.micsAt, 0),
@@ -620,6 +647,10 @@ export function migrateShow(raw: unknown): SoundShow {
         } satisfies Cue;
       }),
       checked: typeof obj(s.checked).at === "number" ? { by: str(obj(s.checked).by), at: num(obj(s.checked).at, 0), ...(typeof obj(s.checked).sig === "string" ? { sig: str(obj(s.checked).sig) } : {}) } : null,
+      ...(() => {
+        const lv = Object.entries(obj(s.levels)).filter((e): e is [string, number] => typeof e[1] === "number" && Number.isFinite(e[1]));
+        return lv.length ? { levels: Object.fromEntries(lv.map(([k, v]) => [k, clampLevelDb(v)])), levelsAt: num(s.levelsAt, 0) } : {};
+      })(),
     };
   });
   const presets: EffectPreset[] = arr(r.presets).map((x) => {
@@ -720,5 +751,6 @@ export function migrateSettings(raw: unknown): Settings {
       })(),
       key: str(obj(r.shader).key).trim().slice(0, 500),
     },
+    recallLevels: r.recallLevels !== false,
   };
 }
