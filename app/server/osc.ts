@@ -5,6 +5,7 @@
 import { createSocket, type Socket } from "node:dgram";
 import { SOUND_OSC, SOUND_OSC_REPLY, SOUND_PROTOCOL_VERSION } from "../../shared/soundProtocol.ts";
 import type { Engine } from "./engine.ts";
+import { soundCatalog } from "./logic.ts";
 
 export type OscArg = string | number | boolean;
 export interface OscMessage {
@@ -105,7 +106,7 @@ export function decodeOsc(buf: Buffer): OscMessage[] {
 const asInt = (v: OscArg | undefined) => (typeof v === "boolean" ? (v ? 1 : 0) : typeof v === "number" ? Math.round(v) : typeof v === "string" && /^-?\d+$/.test(v) ? Number(v) : NaN);
 
 /** Turn one OSC message into an engine command. Returns what to log. */
-export function oscToCommand(m: OscMessage): { cmd: string; args: Record<string, unknown> } | { ping: number } | null {
+export function oscToCommand(m: OscMessage): { cmd: string; args: Record<string, unknown> } | { ping: number } | { catalog: number } | null {
   const a = m.args;
   switch (m.address) {
     case SOUND_OSC.sceneSelect:
@@ -115,7 +116,8 @@ export function oscToCommand(m: OscMessage): { cmd: string; args: Record<string,
     case SOUND_OSC.sceneEnd:
       return { cmd: "scene.end", args: {} };
     case SOUND_OSC.cueGo:
-      return { cmd: "cue.go", args: { scene: String(a[0] ?? ""), cue: asInt(a[1]) } };
+      // A cue id (from the catalog) stays right when cues are added or moved; a number is 1-based.
+      return { cmd: "cue.go", args: { scene: String(a[0] ?? ""), cue: typeof a[1] === "string" && !/^\d+$/.test(a[1]) ? a[1] : asInt(a[1]) } };
     case SOUND_OSC.cueNext:
       return { cmd: "cue.next", args: {} };
     case SOUND_OSC.mic:
@@ -128,6 +130,8 @@ export function oscToCommand(m: OscMessage): { cmd: string; args: Record<string,
       return { cmd: "panic", args: {} };
     case SOUND_OSC.ping:
       return { ping: asInt(a[0]) };
+    case SOUND_OSC.catalog:
+      return { catalog: asInt(a[0]) };
     default:
       return null;
   }
@@ -179,6 +183,11 @@ export class OscServer {
         this.hello();
         continue;
       }
+      if ("catalog" in c) {
+        this.engine.noteLiveStage(`${address}:${port}`, m.address);
+        this.sendCatalog(address, Number.isInteger(c.catalog) && c.catalog > 0 && c.catalog < 65536 ? c.catalog : port);
+        continue;
+      }
       this.engine.noteLiveStage(`${address}:${port}`, m.address);
       try {
         const r = this.engine.run(c.cmd, c.args, "osc");
@@ -203,7 +212,27 @@ export class OscServer {
   }
 
   hello() {
-    this.send(SOUND_OSC_REPLY.hello, [SOUND_PROTOCOL_VERSION, this.engine.rt.appVersion, this.engine.desk.connected ? 1 : 0]);
+    this.send(SOUND_OSC_REPLY.hello, [SOUND_PROTOCOL_VERSION, this.engine.rt.appVersion, this.engine.desk.connected ? 1 : 0, soundCatalog(this.engine.show).revision, this.engine.rt.manual.on ? 1 : 0]);
+  }
+
+  /** The catalog to whoever asked, one small message per item (a big show stays well under a UDP packet each). */
+  private sendCatalog(address: string, port: number) {
+    const { revision, scenes } = soundCatalog(this.engine.show);
+    const out: [string, OscArg[]][] = [[SOUND_OSC_REPLY.catalogBegin, [revision, scenes.length, scenes.reduce((n, s) => n + s.cues.length, 0)]]];
+    for (const s of scenes) {
+      out.push([SOUND_OSC_REPLY.catalogScene, [s.id, s.code, s.name, s.cues.length]]);
+      for (const a of s.aliases) out.push([SOUND_OSC_REPLY.catalogAlias, [s.id, a]]);
+      s.cues.forEach((q, i) => out.push([SOUND_OSC_REPLY.catalogCue, [s.id, i + 1, q.id, q.label]]));
+    }
+    out.push([SOUND_OSC_REPLY.catalogEnd, [revision]]);
+    for (const [addr, args] of out) {
+      try {
+        this.sock.send(encodeOsc(addr, args), port, address);
+      } catch (e) {
+        this.log(`OSC catalog to ${address}:${port}: ${e instanceof Error ? e.message : e}`);
+        return;
+      }
+    }
   }
 
   mic(n: number, name: string, live: boolean) {

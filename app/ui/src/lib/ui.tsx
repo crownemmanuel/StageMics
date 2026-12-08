@@ -133,13 +133,13 @@ export const cx = (...c: (string | false | null | undefined)[]) => c.filter(Bool
  * Ask before something that cannot be undone. The desktop app's web view has no window.confirm (it always
  * answers no), so this is the app's own dialog. Resolves true for the button, false for Cancel / Esc.
  */
-export function ask(text: string, opts: { ok?: string; danger?: boolean } = {}): Promise<boolean> {
+export function ask(text: string, opts: { ok?: string; cancel?: string; danger?: boolean } = {}): Promise<boolean> {
   return new Promise((done) => {
-    asking = { text, ok: opts.ok ?? "OK", danger: opts.danger ?? true, done };
+    asking = { text, ok: opts.ok ?? "OK", cancel: opts.cancel ?? "Cancel", danger: opts.danger ?? true, done };
     askListener?.();
   });
 }
-let asking: { text: string; ok: string; danger: boolean; done: (yes: boolean) => void } | null = null;
+let asking: { text: string; ok: string; cancel: string; danger: boolean; done: (yes: boolean) => void } | null = null;
 let askListener: (() => void) | null = null;
 
 export function AskDialog() {
@@ -172,7 +172,7 @@ export function AskDialog() {
         <p className="text-[18px] leading-snug font-extrabold">{q.text}</p>
         <div className="flex justify-end gap-3">
           <button type="button" onClick={() => answer(false)} className="rounded-2xl bg-chip px-5 py-3 text-base font-black">
-            Cancel
+            {q.cancel}
           </button>
           <button type="button" autoFocus onClick={() => answer(true)} className={cx("rounded-2xl px-5 py-3 text-base font-black", q.danger ? "bg-coral text-[#1A0805]" : "bg-lime text-ink")}>
             {q.ok}

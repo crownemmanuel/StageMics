@@ -47,7 +47,7 @@ A version with a suffix (`0.2.0-beta.1`) is published as a pre-release: apps nev
 ## Building on this computer
 
 - `pnpm build:installer`: an installer for this computer (`src-tauri/target/release/bundle/`) without update files, so no key is needed.
-- `pnpm dev`: the desktop app in development (builds the screens and the service executable first).
+- `pnpm dev`: the desktop app in development (builds the screens and the service executable first). Its startup page is served on port 1449, not Tauri's default 1430, which LiveStage's dev build uses, so both run side by side.
 - `pnpm serve`: the service alone from source (no desktop window; open http://localhost:1450).
 
 ## How it fits together

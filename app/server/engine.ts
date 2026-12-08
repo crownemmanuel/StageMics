@@ -25,6 +25,8 @@ import {
   AVATAR_PALETTE, FX_AMOUNTS, chKey, clampLevelDb, micInput, migrateShow, sendKey, uid,
   type Cue, type CueTrigger, type DeskStatus, type EffectPreset, type FxAmount, type FxChoice, type MeterFrame, type Runtime, type Settings, type SoundScene, type SoundShow,
 } from "./model.ts";
+import { describeChange, micChartLinks, planPull } from "./micchart.ts";
+import { MicChartLink } from "./micchartSync.ts";
 import { Recorder } from "./recorder.ts";
 import { ShaderLink } from "./shader.ts";
 import { DEFAULT_SHOWS_FOLDER, backupShow, buildShowFile, parseShowFile, placePhotos, summarize, writeShowFile } from "./showfile.ts";
@@ -60,6 +62,11 @@ interface Fade {
 }
 
 const FADE_TICK_MS = 50;
+
+/** Who counts as "remote" for Manual takeover: everything but the operator screen and the backstage page. */
+const REMOTE = new Set<Source>(["osc", "api", "mcp"]);
+/** Show control that is not marked live (it changes no mic) but still moves the show along. */
+const SHOW_CONTROL = new Set(["scene.select", "scene.next", "rec.start", "rec.stop", "rec.mark", "shader.mark"]);
 /** While a fade runs the screens hear about it this often, not on every 50 ms step. */
 const FADE_PUBLISH_MS = 200;
 /** Mutes written this long before the desk link was found dead are sent again (silence 13 s + a heartbeat). */
@@ -96,6 +103,7 @@ export class Engine {
   audio: AudioInput;
   rec: Recorder;
   shader: ShaderLink;
+  micchart: MicChartLink;
   private ev: EngineEvents;
   private fades = new Map<string, Fade>();
   private fadeTimer: ReturnType<typeof setInterval> | null = null;
@@ -125,10 +133,12 @@ export class Engine {
   private dirty = { show: false, settings: false, runtime: false };
   private flushQueued = false;
   private lastMic = new Map<number, boolean | undefined>();
+  /** What the Dante feed says per channel; rt.signal is the part that counts (see publishSignal). */
+  private rawSignal: Map<number, boolean> | null = null;
   private lastCue = "";
   private saveTimer: ReturnType<typeof setTimeout> | null = null;
   /** Extra work some commands need (import, detect), plugged in by main.ts. */
-  hooks: { restartOsc?: () => Promise<void>; importLiveStage?: (a: Args) => Promise<unknown>; importSources?: () => Promise<unknown>; lan?: () => { address: string; name: string }[] } = {};
+  hooks: { restartOsc?: () => Promise<void>; importLiveStage?: (a: Args) => Promise<unknown>; importSources?: () => Promise<unknown>; network?: (cmd: string, a: Args) => Promise<unknown>; lan?: () => { address: string; name: string }[] } = {};
 
   constructor(show: SoundShow, settings: Settings, ev: EngineEvents, appVersion: string, readOnlyDesk: boolean) {
     this.show = show;
@@ -158,6 +168,7 @@ export class Engine {
       rec: null!,
       shader: null!,
       trims: { ...(live?.trims ?? {}) },
+      manual: { on: live?.manual === true, since: live?.manual ? Date.now() : null, ignored: 0, last: null },
     };
     this.rec = new Recorder({
       show: () => this.show,
@@ -183,6 +194,16 @@ export class Engine {
       },
     });
     this.rt.shader = this.shader.st;
+    // Its sign-in and push / pull times are settings: saved and sent to the screens with the next flush.
+    this.micchart = new MicChartLink({
+      settings: () => this.settings,
+      show: () => this.show,
+      saveSettings: () => {
+        this.dirty.settings = true;
+        this.queueFlush();
+      },
+      log: (m) => ev.log(m),
+    });
     this.audio = new AudioInput(
       {
         log: (m) => ev.log(m),
@@ -195,9 +216,8 @@ export class Engine {
         },
         levels: (by) => this.onLevels(by),
         signal: (by) => {
-          const next: Record<string, boolean> = {};
-          for (const m of this.show.mics) if (m.dante != null && by.has(m.dante)) next[m.n] = by.get(m.dante)!;
-          this.rt.signal = by.size ? next : null;
+          this.rawSignal = by.size ? new Map(by) : null;
+          this.publishSignal();
           this.dirty.runtime = true;
           this.queueFlush();
         },
@@ -230,6 +250,16 @@ export class Engine {
     const spec = (SOUND_COMMANDS as Record<string, { backstage?: boolean; live?: boolean }>)[cmd];
     if (!spec) throw new UserError(`Unknown command "${cmd}"`);
     if (source === "backstage" && !spec.backstage) throw new UserError(`${cmd} is not allowed from the backstage page`);
+    // Manual takeover: the show is run by hand. Show commands from outside the operator screen still arrive and
+    // are counted and logged, but nothing acts on them (the backstage page's mic checks are not show control).
+    if (this.rt.manual.on && REMOTE.has(source) && (spec.live || SHOW_CONTROL.has(cmd))) {
+      this.rt.manual.ignored++;
+      this.rt.manual.last = { cmd, from: source === "osc" ? `OSC${this.rt.livestage.from ? ` from ${this.rt.livestage.from}` : ""}` : source === "mcp" ? "an agent (MCP)" : "the API", at: Date.now() };
+      this.dirty.runtime = true;
+      this.queueFlush();
+      this.logSlow(`manual:${source}:${cmd}`, `manual takeover: ignored ${source} → ${cmd}${Object.keys(a).length ? " " + JSON.stringify(a) : ""}`);
+      throw new UserError("Manual takeover is on: StageMics ignores remote show commands until the operator turns it off");
+    }
     if (spec.live) {
       const line = `${source} → ${cmd}${Object.keys(a).length ? " " + JSON.stringify(a) : ""}`;
       // A fader being dragged is 15 commands a second: one line a second (and the last one) is enough.
@@ -427,8 +457,18 @@ export class Engine {
         const gender = a.gender === "female" ? "female" : a.gender === "male" ? "male" : existing?.gender ?? "male";
         const defaultMic = a.defaultMic === null || a.defaultMic === "" || a.defaultMic === undefined ? (a.defaultMic === undefined ? existing?.defaultMic ?? null : null) : n(a, "defaultMic", 1, this.show.mics.length);
         const palette = a.palette !== undefined ? Math.round(n(a, "palette", 0, AVATAR_PALETTE.length - 1)) : existing?.palette ?? this.show.characters.length % AVATAR_PALETTE.length;
-        if (existing) Object.assign(existing, { name, gender, defaultMic, palette });
-        else this.show.characters.push({ id: uid("ch"), name, gender, palette, photo: null, thumb: null, defaultMic });
+        const actor = a.actor === undefined ? existing?.actor : s(a, "actor", false).trim().slice(0, 80) || undefined;
+        if (existing) {
+          Object.assign(existing, { name, gender, defaultMic, palette });
+          // "Use it in every scene": drop the per-scene mics so the new default applies everywhere.
+          if (a.applyToScenes === true) for (const sc of this.show.scenes) if (id in sc.mics) {
+            delete sc.mics[id];
+            sc.micsAt = Date.now();
+            sc.checked = null;
+          }
+          if (actor) existing.actor = actor;
+          else delete existing.actor;
+        } else this.show.characters.push({ id: uid("ch"), name, gender, palette, photo: null, thumb: null, defaultMic, ...(actor ? { actor } : {}) });
         this.touch();
         return { id: existing?.id ?? this.show.characters[this.show.characters.length - 1].id };
       }
@@ -704,6 +744,33 @@ export class Engine {
         this.dirty.settings = true;
         return { ok: true };
       }
+      case "settings.micchart": {
+        const mc = this.settings.micchart;
+        if (a.hostedUrl !== undefined) {
+          const u = s(a, "hostedUrl", false).trim();
+          if (u && !/^https?:\/\/\S+$/.test(u)) throw new UserError("hostedUrl must start with https://");
+          mc.hostedUrl = u.slice(0, 500);
+        }
+        if (a.computerName !== undefined) mc.computerName = s(a, "computerName", false).trim().slice(0, 60);
+        this.dirty.settings = true;
+        return { ok: true };
+      }
+      case "micchart.status":
+        return this.micChartStatus();
+      case "micchart.open": {
+        const link = this.micChartStatus().open;
+        if (!link) throw new UserError("Enter the Firebase project first (Settings → Backstage → Cloud)");
+        const child = spawn(process.platform === "darwin" ? "open" : process.platform === "win32" ? "explorer" : "xdg-open", [link], { detached: true, stdio: "ignore" });
+        child.on("error", (e) => this.ev.log(`cannot open the mic chart: ${e.message}`));
+        child.unref();
+        return { url: link };
+      }
+      case "micchart.push":
+        this.chartAllowed("push to");
+        return this.micchart.push({ dryRun: a.dryRun === true, overwrite: a.overwrite === true }, (n) => this.micLabel(n));
+      case "micchart.pull":
+        this.chartAllowed("pull");
+        return this.pullChart(a);
       case "settings.network": {
         const net = this.settings.network;
         if (a.oscPort !== undefined) {
@@ -725,6 +792,18 @@ export class Engine {
         return this.hooks.importLiveStage(a);
       case "import.sources":
         return this.hooks.importSources ? this.hooks.importSources() : [];
+      case "network.peers":
+      case "network.test":
+      case "network.add":
+      case "network.forget":
+      case "network.name":
+      case "peer.sendShow":
+      case "peer.getShow":
+      case "peer.answer":
+      case "shader.pair":
+      case "shader.answer":
+        if (!this.hooks.network) throw new UserError("The show network is off on this computer");
+        return this.hooks.network(cmd, a);
 
       // ---- Dante audio and the recorder
       case "audio.devices":
@@ -745,6 +824,11 @@ export class Engine {
           au.rate = r;
         }
         if (a.noSignalDb !== undefined) au.noSignalDb = Math.round(n(a, "noSignalDb", -96, -20));
+        if (a.feedFollowsMutes !== undefined) {
+          au.feedFollowsMutes = b(a, "feedFollowsMutes");
+          this.publishSignal();
+          this.dirty.runtime = true;
+        }
         this.dirty.settings = true;
         this.configureAudio(a.restart === true);
         return { ok: true };
@@ -787,7 +871,13 @@ export class Engine {
           const h = s(a, "host").trim();
           if (!/^[A-Za-z0-9.\-:]{1,200}$/.test(h)) throw new UserError("host must be a computer name or address, like 192.168.1.20");
           sh.host = h;
+          // An address typed by hand ends following a paired Shader by its StageNet id.
+          if (a.peerId === undefined) sh.peerId = "";
         }
+        if (typeof a.peerId === "string") sh.peerId = a.peerId.slice(0, 64);
+        // What Shader allowed comes with a pairing; a key pasted by hand leaves it unknown.
+        if (Array.isArray(a.can)) sh.can = a.can.filter((c): c is string => typeof c === "string").slice(0, 8);
+        else if (a.key !== undefined || a.can === null) sh.can = null;
         if (a.port !== undefined) sh.port = Math.round(n(a, "port", 1, 65535));
         if (a.key !== undefined) sh.key = s(a, "key", false).trim().slice(0, 500);
         if (a.enabled !== undefined) sh.enabled = b(a, "enabled");
@@ -802,6 +892,31 @@ export class Engine {
         if (!this.settings.shader.enabled) throw new UserError("The Shader link is off (Settings → General → Shader video recorder)");
         return this.shader.marker(s(a, "label", false));
       }
+      case "manual.set": {
+        const on = b(a, "on");
+        // An app that went out of sync must not be able to hand itself control back.
+        if (!on && source !== "ui" && source !== "api") throw new UserError("Only the operator can end Manual takeover");
+        if (on !== this.rt.manual.on) {
+          this.rt.manual = on ? { on: true, since: Date.now(), ignored: 0, last: null } : { ...this.rt.manual, on: false, since: null };
+          this.ev.log(on ? `manual takeover ON (${source}): remote show commands are ignored` : `manual takeover OFF (${source}): following remote commands again (${this.rt.manual.ignored} were ignored)`);
+          this.dirty.runtime = true;
+        }
+        return { ...this.rt.manual };
+      }
+      case "shader.inputs":
+        return this.shader.inputs().catch((e: unknown) => {
+          throw new UserError(e instanceof Error ? e.message : String(e));
+        });
+      case "shader.start": {
+        const inputs = Array.isArray(a.inputs) ? a.inputs.map(String) : a.inputs === undefined || a.inputs === "default" ? "default" : null;
+        if (!inputs) throw new UserError("inputs must be \"default\" or a list of Shader's input ids");
+        return this.shader.startRecording({ inputs, name: s(a, "name", false) }).catch((e: unknown) => {
+          throw new UserError(e instanceof Error ? e.message : String(e));
+        });
+      }
+      case "shader.dismiss":
+        this.shader.dismissOffer(a.tonight === true);
+        return { ok: true };
       case "shader.retry":
         this.shader.kick();
         return { ok: true };
@@ -828,6 +943,76 @@ export class Engine {
   }
 
   /** The Dante channels the show needs, from the settings: starts, restarts or stops the audio input. */
+  // ---------------------------------------------------------------- mic chart
+
+  /** The chart is never read or written during a show: a live scene or the recorder running stops it. */
+  private chartAllowed(what: string) {
+    if (this.activeScene()) throw new UserError(`End the live scene first: StageMics does not ${what} the mic chart during a show`);
+    if (this.rec.recording) throw new UserError(`Stop the recording first: StageMics does not ${what} the mic chart during a show`);
+  }
+
+  /** What a mic is, for the chart: the desk's name for its input when the desk told us ("Drama5", "RP MIC"), else the input. */
+  micLabel(n: number) {
+    const m = this.show.mics.find((x) => x.n === n);
+    if (!m) return `Mic ${n}`;
+    return this.rt.channels[`input:${m.channel}`]?.name?.trim() || `desk input ${m.channel}`;
+  }
+
+  micChartStatus() {
+    const c = this.settings.sync.cloud;
+    const mc = this.settings.micchart;
+    const links = micChartLinks(c, mc.hostedUrl, this.show.showId, `http://127.0.0.1:${process.env.SOUND_HTTP_PORT || 1450}`);
+    const mine = (x: { showId: string; at: number } | null) => (x && x.showId === this.show.showId ? x.at : null);
+    return { mics: this.show.mics.map((m) => ({ mic: m.n, input: m.channel, label: this.micLabel(m.n) })), ready: this.micchart.ready(), project: c.projectId || null, emulator: c.emulatorHost || null, url: links?.url ?? null, open: links?.open ?? null, computer: this.micchart.computerName, signedIn: !!mc.uid, pushedAt: mine(mc.pushed), pulledAt: mine(mc.pulled) };
+  }
+
+  private async pullChart(a: Args) {
+    const chart = await this.micchart.fetch();
+    if (!chart) throw new UserError("Nothing to pull yet: push this show to the mic chart first");
+    const plan = planPull(this.show, chart);
+    const sig = hashText(JSON.stringify([plan.apply, plan.actors]));
+    const out = {
+      changes: plan.changes.map(describeChange),
+      actors: plan.actors.map((x) => `${x.name}: played by ${x.to || "nobody named"}${x.from ? ` (was ${x.from})` : ""}`),
+      skipped: plan.skipped,
+      invalid: plan.invalid,
+      edited: chart.edited ?? null,
+      pushed: chart.pushed ?? null,
+      sig,
+    };
+    if (a.dryRun === true) return { dryRun: true, ...out };
+    // The network took a while: the show may have started meanwhile.
+    this.chartAllowed("pull");
+    if (typeof a.sig === "string" && a.sig && a.sig !== sig) throw new UserError("The chart changed since you looked at it: look again before pulling");
+    const before = new Map(this.show.scenes.map((sc) => [sc.id, JSON.stringify(effectiveMics(this.show, sc))]));
+    for (const x of plan.actors) {
+      const c = charById(this.show, x.charId);
+      if (!c) continue;
+      if (x.to) c.actor = x.to;
+      else delete c.actor;
+    }
+    const now = Date.now();
+    for (const sc of this.show.scenes) {
+      const mics = plan.apply.sceneMics[sc.id];
+      if (mics) sc.mics = { ...mics };
+      if (JSON.stringify(effectiveMics(this.show, sc)) !== before.get(sc.id)) {
+        sc.micsAt = now;
+        sc.checked = null;
+      }
+    }
+    this.touch();
+    this.ev.log(`mic chart pulled: ${plan.changes.length} pack change${plan.changes.length === 1 ? "" : "s"} in scenes, ${plan.actors.length} actor name${plan.actors.length === 1 ? "" : "s"}`);
+    let stamped = true;
+    try {
+      await this.micchart.markPulled();
+    } catch (e) {
+      stamped = false;
+      this.ev.log(`mic chart: pulled, but could not mark it pulled in the database: ${e instanceof Error ? e.message : e}`);
+    }
+    this.queueFlush();
+    return { ...out, applied: true, stamped };
+  }
+
   configureAudio(force = false) {
     const channels = [...this.show.mics.map((m) => m.dante), ...this.show.recTracks.map((t) => t.dante)].filter((c): c is number => typeof c === "number");
     this.audio.configure(this.settings.audio, channels, force);
@@ -1513,6 +1698,12 @@ export class Engine {
     this.queueFlush();
   }
 
+  /** Runtime state kept outside the engine changed (the show network): tell the screens. */
+  runtimeChanged() {
+    this.dirty.runtime = true;
+    this.queueFlush();
+  }
+
   /** Whole-show replacement after an import merge. */
   replaceShow(next: SoundShow) {
     this.show = next;
@@ -1547,6 +1738,7 @@ export class Engine {
       livestage: this.rt.livestage,
       sync: { mode: this.settings.sync.mode, cloud: this.rt.cloud },
       audio: { status: this.rt.audio.status, source: this.rt.audio.source, device: this.rt.audio.device, error: this.rt.audio.error, noSignal: this.rt.signal ? Object.entries(this.rt.signal).filter(([, v]) => !v).map(([k]) => Number(k)) : null },
+      manual: this.rt.manual,
       shader: this.settings.shader.enabled ? { state: this.rt.shader.state, error: this.rt.shader.error, recording: this.rt.shader.recording, take: this.rt.shader.take?.name ?? null, waiting: this.rt.shader.pending } : null,
       recording: this.rt.rec.state === "recording" ? { name: this.rt.rec.session?.name, writing: this.rt.rec.open.map((o) => o.name), warnings: this.rt.rec.warnings } : null,
       show: { name: this.show.name, scenes: this.show.scenes.length, characters: this.show.characters.length },
@@ -1568,6 +1760,26 @@ export class Engine {
   }
 
   // ---------------------------------------------------------------- change fan-out
+
+  /**
+   * Signal per mic number from the Dante feed. When the feed follows the desk's mutes a muted mic is silent
+   * whatever its pack does, so only live mics are judged (a muted one is left out: unknown, not "no signal").
+   * Returns true when it changed.
+   */
+  private publishSignal(): boolean {
+    let next: Record<string, boolean> | null = null;
+    if (this.rawSignal) {
+      next = {};
+      for (const m of this.show.mics) {
+        if (m.dante == null || !this.rawSignal.has(m.dante)) continue;
+        if (this.settings.audio.feedFollowsMutes && micLive(this.show, this.rt, m.n) !== true) continue;
+        next[m.n] = this.rawSignal.get(m.dante)!;
+      }
+    }
+    if (JSON.stringify(next) === JSON.stringify(this.rt.signal)) return false;
+    this.rt.signal = next;
+    return true;
+  }
 
   private queueFlush() {
     if (this.flushQueued) return;
@@ -1591,6 +1803,8 @@ export class Engine {
     if (d.settings) step("could not save settings", () => saveSettings(this.settings));
     if (d.show) this.scheduleSave();
     if (d.runtime || d.show) this.saveLiveSoon();
+    // A mute changed what counts as signal (the feed follows the mutes): the screens get it in this flush.
+    if ((d.runtime || d.show) && this.rawSignal && this.publishSignal()) d.runtime = true;
     // Tell LiveStage (OSC replies) about every mic that changed, whatever changed it.
     step("telling LiveStage", () => {
       const sc = this.activeScene() ?? this.selectedScene();
@@ -1642,7 +1856,7 @@ export class Engine {
       this.liveTimer = null;
       try {
         // Most runtime changes (a mute, a level from the desk) change nothing that is kept: no write then.
-        const keep = { activeSceneId: this.rt.activeSceneId, nextSceneId: this.rt.nextSceneId, nextPinned: this.rt.nextPinned, cue: this.rt.cue, fx: this.rt.fx, bases: this.bases, trims: this.rt.trims };
+        const keep = { activeSceneId: this.rt.activeSceneId, nextSceneId: this.rt.nextSceneId, nextPinned: this.rt.nextPinned, cue: this.rt.cue, fx: this.rt.fx, bases: this.bases, trims: this.rt.trims, manual: this.rt.manual.on };
         const json = JSON.stringify(keep);
         if (json === this.lastLiveJson) return;
         saveLive({ ...keep, savedAt: Date.now() });
@@ -1663,7 +1877,7 @@ export class Engine {
       this.saveNow();
     }
     try {
-      saveLive({ activeSceneId: this.rt.activeSceneId, nextSceneId: this.rt.nextSceneId, nextPinned: this.rt.nextPinned, cue: this.rt.cue, fx: this.rt.fx, bases: this.bases, trims: this.rt.trims, savedAt: Date.now() });
+      saveLive({ activeSceneId: this.rt.activeSceneId, nextSceneId: this.rt.nextSceneId, nextPinned: this.rt.nextPinned, cue: this.rt.cue, fx: this.rt.fx, bases: this.bases, trims: this.rt.trims, manual: this.rt.manual.on, savedAt: Date.now() });
     } catch {
       /* best effort */
     }
@@ -1684,4 +1898,11 @@ function joinKey() {
   const a = new Uint8Array(18);
   crypto.getRandomValues(a);
   return Buffer.from(a).toString("base64url");
+}
+
+/** A short fingerprint of a text (FNV-1a), so a pull applies exactly what its dry run showed. */
+function hashText(t: string) {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < t.length; i++) h = Math.imul(h ^ t.charCodeAt(i), 0x01000193) >>> 0;
+  return h.toString(36);
 }

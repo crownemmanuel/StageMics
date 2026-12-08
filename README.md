@@ -36,6 +36,11 @@ Out of the box it talks to the **Allen & Heath dLive**. Using a different desk? 
 - The sound operator sees a tick next to the scene: checked, by whom, when. If anyone's mic changes afterwards, the tick goes away. When a scene goes live, every phone moves on to the next one by itself.
 - Works on the venue's network, or through Firebase over mobile data when the Wi-Fi is down.
 
+**Mic chart** (planning, before the show)
+
+- A web page where the producer and team sign in with Google and choose which body pack each speaking character wears in each scene, with the actor's name and a note per entry. Open a scene to see each person's mic and where it comes from and goes to ("Mic 5 · collect from James (Scene 6)"), or the whole chart as the familiar spreadsheet. It flags a pack worn by two people in one scene, and a pack that has to go from one actor to another between two scenes back to back (the operator's "***"). Import the existing spreadsheet's actors and notes, and print the sheet for backstage.
+- StageMics pushes the show to it and pulls the packs back when you press Pull (it shows what changes first). It never touches the chart during a show. Set-up: [docs/APP.md](docs/APP.md#mic-chart).
+
 **Driven by LiveStage** (optional)
 
 - LiveStage, the show's video and lighting app, can send StageMics "scene taken", "next cue", "mute Joseph", "effect on" over the network. A marker on a song can mute an actor at the exact moment their recorded vocal starts, and turn the mic back on when it ends. If the song is stopped early, the mics go back to what the scene says.

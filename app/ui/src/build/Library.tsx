@@ -58,6 +58,14 @@ function CharacterCard({ c }: { c: Character }) {
   const show = useOp((s) => s.show)!;
   const file = useRef<HTMLInputElement>(null);
   const save = (patch: Record<string, unknown>) => void cmd("character.save", { id: c.id, name: c.name, ...patch });
+  // Scenes where this character has a mic of their own (the mic chart, a backstage swap): those win over the default.
+  const own = show.scenes.filter((s) => !s.removed && s.cast.includes(c.id) && c.id in s.mics);
+  const setMic = async (mic: number | null) => {
+    if (!own.length) return save({ defaultMic: mic });
+    const list = own.slice(0, 6).map((s) => `${s.code} ${s.name.split(" · ")[0]} (${s.mics[c.id] ? `mic ${s.mics[c.id]}` : "no mic"})`).join(", ");
+    const all = await ask(`${c.name} has a mic of their own in ${own.length} scene${own.length === 1 ? "" : "s"}: ${list}${own.length > 6 ? "…" : ""}. Use ${mic ? `mic ${mic}` : "no mic"} there too?`, { ok: "Use it in every scene", danger: false });
+    save({ defaultMic: mic, applyToScenes: all });
+  };
   const scenes = show.scenes.filter((s) => s.cast.includes(c.id)).length;
   return (
     <div className="flex flex-col gap-4 rounded-[28px] border-2 border-line bg-panel p-5">
@@ -81,6 +89,7 @@ function CharacterCard({ c }: { c: Character }) {
         />
         <div className="flex min-w-0 flex-1 flex-col gap-2">
           <EditText value={c.name} onCommit={(v) => v && save({ name: v })} ariaLabel="Name" className="field h-12 text-[22px] font-black" maxLength={40} />
+          <EditText value={c.actor ?? ""} onCommit={(v) => save({ actor: v })} ariaLabel="Played by" placeholder="Played by (actor)" className="field h-10 text-[15px]" maxLength={80} />
           <span className="text-[13px] font-extrabold text-muted">{scenes === 1 ? "In 1 scene" : `In ${scenes} scenes`}</span>
         </div>
       </div>
@@ -92,7 +101,7 @@ function CharacterCard({ c }: { c: Character }) {
             </button>
           ))}
         </div>
-        <select className="field h-10 flex-1" value={c.defaultMic ?? ""} onChange={(e) => save({ defaultMic: e.target.value ? Number(e.target.value) : null })} aria-label="Default mic">
+        <select className="field h-10 flex-1" value={c.defaultMic ?? ""} onChange={(e) => void setMic(e.target.value ? Number(e.target.value) : null)} aria-label="Default mic">
           <option value="">No mic</option>
           {show.mics.map((m) => {
             const other = show.characters.find((x) => x.id !== c.id && x.defaultMic === m.n);
@@ -276,6 +285,8 @@ function NumberField({ value, min, max, step, suffix, onCommit, label }: { value
 interface Sources {
   local: { path: string; modified: number } | null;
   bridge: boolean;
+  /** LiveStage apps on the show network (StageNet): their running order comes over the network, no bridge. */
+  network?: { id: string; name: string; host: string; ip: string; show: string | null; version: string }[];
 }
 interface Report {
   added: string[];
@@ -356,7 +367,11 @@ export function ImportDialog({ onClose }: { onClose: () => void }) {
         ) : (
           <>
             <SourceBtn disabled={busy || !src?.local} onClick={() => void run({ from: "local" })} title="This computer's LiveStage show" sub={src?.local ? `Saved ${new Date(src.local.modified).toLocaleString()}` : "No LiveStage show found on this computer"} />
-            <SourceBtn disabled={busy || !src?.bridge} onClick={() => void run({ from: "bridge" })} title="LiveStage while it runs" sub={src?.bridge ? "Asks the open app for its running order (read-only)" : "LiveStage's agent bridge is not running"} />
+            {src?.network?.map((p) => (
+              <SourceBtn key={p.id} disabled={busy} onClick={() => void run({ from: "network", peer: p.id })} title={`LiveStage on ${p.name}`} sub={`On the show network · ${p.ip}${p.show ? ` · “${p.show}”` : ""} · asks the open app for its running order (read-only)`} />
+            ))}
+            {src?.bridge && <SourceBtn disabled={busy} onClick={() => void run({ from: "bridge" })} title="LiveStage while it runs (agent bridge)" sub="Asks the open app on this computer through its MCP server (read-only)" />}
+            {src && !src.network?.length && !src.bridge && <span className="rounded-[18px] bg-well px-5 py-3 text-[13px] font-extrabold text-muted">No LiveStage on the show network right now. Open LiveStage (a version with the show network) on this computer or another one on the same network and it shows up here: no agent bridge needed. Or use its show file below.</span>}
             <SourceBtn disabled={busy} onClick={() => file.current?.click()} title="A show file…" sub="project.json, or show.json from a .slshow package" />
             <input
               ref={file}

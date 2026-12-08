@@ -10,7 +10,7 @@
 
 import type { Engine } from "./engine.ts";
 import { backstageView, effectiveMics, sceneById } from "./logic.ts";
-import type { CloudSettings } from "./model.ts";
+import { emulatorPorts, type CloudSettings } from "./model.ts";
 import { saveSettings } from "./store.ts";
 
 /** A request to Firebase that takes longer than this has hung (a dead mobile hotspot): give up and retry. */
@@ -31,12 +31,15 @@ export function cloudReady(c: CloudSettings) {
 /** Database base URL and the query suffix the emulator needs (?ns=…). */
 export function dbEndpoint(c: CloudSettings): { base: string; ns: string } {
   const ns = c.databaseURL ? new URL(c.databaseURL).hostname.split(".")[0] : `${c.projectId}-default-rtdb`;
-  if (c.emulatorHost) return { base: `http://${c.emulatorHost}:9000`, ns: `&ns=${encodeURIComponent(ns)}` };
+  if (c.emulatorHost) {
+    const e = emulatorPorts(c.emulatorHost);
+    return { base: `http://${e.host}:${e.db}`, ns: `&ns=${encodeURIComponent(ns)}` };
+  }
   return { base: c.databaseURL.replace(/\/$/, ""), ns: "" };
 }
 
 export function authEndpoints(c: CloudSettings) {
-  const pre = c.emulatorHost ? `http://${c.emulatorHost}:9099/` : "https://";
+  const pre = c.emulatorHost ? `http://${emulatorPorts(c.emulatorHost).host}:${emulatorPorts(c.emulatorHost).auth}/` : "https://";
   return { signUp: `${pre}identitytoolkit.googleapis.com/v1/accounts:signUp?key=${c.apiKey}`, refresh: `${pre}securetoken.googleapis.com/v1/token?key=${c.apiKey}` };
 }
 

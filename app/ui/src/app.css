@@ -91,3 +91,22 @@ select.field {
   background: #2a303d;
   border-radius: 10px;
 }
+
+/* The mic chart's Print view: only the white sheet, landscape (12 pack columns). */
+@media print {
+  .no-print {
+    display: none !important;
+  }
+  html,
+  body {
+    background: #fff !important;
+  }
+  .print-sheet {
+    padding: 0 !important;
+    border-radius: 0 !important;
+  }
+}
+@page {
+  size: A4 landscape;
+  margin: 10mm;
+}

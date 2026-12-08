@@ -49,6 +49,7 @@ SIGTERM / SIGINT save the show and the live state and close every socket. A port
 | --- | --- |
 | 1450 TCP | operator screen `/`, backstage page `/backstage`, JSON API `/api/…`, WebSocket `/ws` |
 | 1451 UDP | OSC commands from LiveStage |
+| 1449 UDP | the show network (StageNet): announces itself and hears StageMics, LiveStage and StageLight; plus one UDP port of its own for answers (`SOUND_STAGENET_PORT`, `SOUND_STAGENET=off`) |
 | 1452 TCP | `pnpm ui:dev` only |
 | 9202 TCP (out) | Shader's video recorder, when the link is on (StageMics is the client; host and port in Settings → General) |
 
@@ -109,7 +110,7 @@ The sample rate is whatever DVS runs at (StageMics never changes the Dante clock
 
 How it reads the device: `stagemics-audio` (native/audio, Rust with cpal) ships next to `mics-server` and is started by it with the Dante channels it needs. It copies them out of the audio callback into a lock-free ring (about 5 s) and streams them to the service over stdout. If it stops (DVS restarted, device unplugged) or nothing arrives for 2 s, the service starts it again with back-off (1 s … 10 s). Lost audio is counted, never hidden.
 
-**No signal**: a mic whose level stays below −70 dBFS (Build → Dante audio → No signal) for 2 s has no signal. A receiver whose pack is off sends digital silence; a pack that is on sends at least room noise.
+**No signal**: a mic whose level stays below −70 dBFS (Build → Dante audio → No signal) for 2 s has no signal. A receiver whose pack is off sends digital silence; a pack that is on sends at least room noise. **The Dante feed follows the desk's mutes** (on by default): when Dante comes from Direct Outs that follow the mute, a muted mic is silent whatever its pack does, so only live mics are judged (a muted one shows nothing rather than "No signal"), and there is no next-scene check (look at the desk meters). Turn it off once Dante comes before the mute (dLive I/O → Tie Lines from the mic sockets, which split straight after the preamp): every pack is then heard all the time and the next scene's silent packs are named.
 
 **Always recorded**: channels the recorder keeps the whole time, whatever the mutes (a reference mix for the editor, audience mics). Build → Dante audio → Always recorded.
 
@@ -161,6 +162,9 @@ Shader (the camera app, `~/Documents/Projects/shader`) records the cameras. Stag
 - **Nothing is lost or doubled**: markers are written to `shader-link.json` before they are sent and retried, byte for byte, until Shader answers saved or duplicate. A restart in the middle of a scene does not send it again.
 - **A marker belongs to the take that was recording when it happened**, never to a later one. While Shader is not recording, scene changes are not sent (the card lists them as *not sent*). When a take starts in the middle of a scene, Shader gets that scene with its real, earlier start time (`alreadyLive`).
 - It only reads what is live: nothing here reaches the desk.
+- **Pairing without a key to paste** (`docs/SHADER-STAGENET.md`, `app/server/shaderPair.ts`): the card lists the Shaders on the show network. **Request connection** (or a typed IP) sends StageNet `pair?` with a 4-digit code; when someone at Shader answers Allow, its `pair` reply carries the key, the recorder port and what it allows (`can`), and the link is stored and switched on (`shader.pair`). A Shader that asks instead is shown with the same code and Allow / Deny (`shader.answer`); nothing is approved on its own. The paired Shader's StageNet id is kept (`peerId`) and its new address followed. The key is never logged, announced, put in status, MCP results or show files, and the screens only learn that one is set. Pasting the key still works.
+- **Starting a recording** (`shader.start`, MCP `shader_start_recording`), only when Shader allowed it (`can` includes `record`): when a scene goes live while Shader is connected and not recording, the scene goes live first and then the screen offers to start, with Shader's cameras (`GET /recorder/v1/inputs`, its defaults ticked) and a take name "<show> · <date>"; Not now, or Don't ask again tonight (`shader.dismiss`). **Start recording…** on this card and in the Video light's menu does the same at any time. `POST /recorder/v1/recordings/start`; Shader runs its own pre-flight, and its refusals are shown as they are (not allowed, no signal, disk). The live scene's marker then follows into the take with its real start time. There is no stop from StageMics.
+- Every connection screen (Network control, this card, Desk & mics, Show network) starts with **This computer**: its address on the show network and the ports others need (OSC, HTTP, StageNet).
 
 ## Desk setup
 
@@ -175,12 +179,27 @@ StageMics stays in **dry run** (it sends nothing to the desk) until someone choo
 
 Mic k is desk input 76 + k by default (inputs 77–88, named Drama1 … Dram12 on the show desk). **Detect from desk** reads the names of inputs 1–128 and maps mics by names like `Drama 3`, `Drama3`, `Dram12`, `Radio 4`, `RF5`, `Mic 6`.
 
+## Show network (StageNet)
+
+StageMics, LiveStage and StageLight find each other by themselves: no addresses to type. The protocol is `shared/stagenet.ts`, the same file in all three repositories: every app broadcasts a small `here` (name, app and version, computer, addresses, ports, protocol versions, show name, show machine or not, busy, links) on UDP 1449 every 2 s to every IPv4 network it has, and answers `who`, `ping` and (LiveStage) `outline?` on a port of its own. A UDP broadcast was chosen over Bonjour because every switch floods it within the VLAN, managed or not (no IGMP snooping, querier or mDNS reflector to get wrong), it needs no library in Node or Rust, and 5353 belongs to the Mac's mDNSResponder. Like Bonjour it stays in one subnet: **Ask this address** reaches a computer on another one. Discovery is read-only.
+
+Settings → General → **Show network** lists every app seen with version, show, show-machine badge and its links (→ dLive, → StageMics…, green when answering), and **Test the link** (`network.test`): a ping round trip, plus StageMics' `/api/ping` or LiveStage's running order. Nothing reaches a desk. **This computer is called** sets the name others see (`network.name`; saved in `stagenet.json` in the data folder with this install's id, never in the show). StageMics announces itself as a *show machine* when it is connected to a real desk (not dry run), and *busy* while a scene is live or it records. While Manual takeover is on it says so (`takeover: true`, status "MANUAL TAKEOVER · …"), so LiveStage and the others show it.
+
+Settings → Desk & mics lists the other StageMics with the desk each uses: **Use 192.168.1.70:51325** copies an address instead of typing it, and a red line warns when another StageMics is already connected to the same desk.
+
+### Moving a show between computers
+
+**Send my show** (`peer.sendShow`) on a StageMics in the list, or **Get its show** (`peer.getShow`). One click on each side, always: a show leaves a computer only when someone there says so, and replaces another only when someone at the receiving computer answers **Open this show** after seeing what is in it (scenes, cues, characters, photos). The answer is `show.import` with the same rules as a file: the current show goes to `backups/`, refused while a scene is live or recording (refused at once, the sender is told), the desk is never touched and the receiver keeps its own desk address. The other side's status shows under the list (waiting, opened, said no, could not open it).
+
+On the wire (`app/server/peers.ts`): `POST /api/peer/offer` (the show file, up to 64 MB) and `POST /api/peer/request` put a question on the operator screen (`peer.answer`) and nothing else; `GET /api/peer/offer/<id>` / `request/<id>` tell the asking side what became of it. They answer private or same-network addresses only, never a request from a web page (Origin), one waiting offer at a time and one offer every 3 s per computer; questions expire after 3 minutes. The operator screen and the API stay this-computer-only as before.
+
 ## Import from LiveStage
 
 Build → Import scenes from LiveStage:
 
 - **This computer's LiveStage show**: `~/Library/Application Support/org.salvation.livestudio/project.json` (`%APPDATA%\org.salvation.livestudio\` on Windows).
-- **LiveStage while it runs**: asks the open app over its agent bridge (port 1431, the token in `~/.salvation-live/agent-1431.token`) with the read-only `list_scenes` and `status` commands only. Needs LiveStage's MCP server running (it hosts the bridge).
+- **LiveStage on &lt;computer&gt;** (one button per LiveStage on the show network, this computer included): asks the open app for its running order over StageNet (`outline?`, read-only; `import.livestage {from: network, peer}`). No agent bridge or MCP server needed, and it works from another computer.
+- **LiveStage while it runs (agent bridge)**: shown only when the bridge runs on this computer; asks the open app over its agent bridge (port 1431, the token in `~/.salvation-live/agent-1431.token`) with the read-only `list_scenes` and `status` commands only. Needs LiveStage's MCP server running (it hosts the bridge).
 - **A show file**: `project.json`, or `show.json` from a `.slshow` package, picked in the browser; or a path to a file or a `.slshow` folder.
 
 Scene ids are LiveStage's (`scene_…`), codes are LiveStage's display numbers (`7`, `2.1`, the same rule as `src/core/groups.ts`). Re-importing merges: scenes that still exist keep their cast and cues (name and code updated), new scenes are added, scenes LiveStage no longer has are marked "Gone from LiveStage" and kept until you delete them. The first real import removes the demo scenes; characters stay.
@@ -194,21 +213,24 @@ Defined in `shared/soundProtocol.ts`. Every argument is a string or int32; comma
 | `/sound/scene/select` | s:sceneId | Show the scene on the operator screen; no mic changes |
 | `/sound/scene/activate` | s:sceneId | Activate the scene and apply its first cue |
 | `/sound/scene/end` | | Mute the active scene's mics and leave it |
-| `/sound/cue/go` | s:sceneId i:cue (1-based) | Apply exactly that cue |
+| `/sound/cue/go` | s:sceneId i:cue (1-based), or s:cueId from the catalog | Apply exactly that cue (a cue id stays right when cues are added or moved) |
 | `/sound/cue/next` | | Apply the active scene's next cue |
 | `/sound/mic` | s:who i:live (1/0) | Set one mic live or muted |
 | `/sound/fx` | s:who s:preset ("none" clears) [s:amount] | Voice effect on one mic |
 | `/sound/restore` | | Re-apply the active cue |
 | `/sound/panic` | | Mute every mic |
 | `/sound/ping` | i:version | Answer with `/sound/hello` |
+| `/sound/catalog` | [i:replyPort] | Send the catalog (below) to the sender's address, at replyPort when given |
 
 Replies go to the address and port of the last `/sound/ping`:
 
 | Address | Arguments | When |
 | --- | --- | --- |
-| `/sound/hello` | i:protocolVersion s:appVersion i:deskConnected | After a ping |
+| `/sound/hello` | i:protocolVersion s:appVersion i:deskConnected i:catalogRevision i:manualTakeover | After a ping. The revision changes whenever a scene or cue does: ask for the catalog again. manualTakeover is 1 while StageMics ignores remote show commands (they are still logged) |
 | `/sound/state/mic` | i:mic s:name i:live | Whenever a mic changes, from any source (cue, operator, the desk surface) |
 | `/sound/state/cue` | s:sceneId i:cue (0 = none) | Whenever the active cue changes |
+
+**The catalog** (protocol 2) is how LiveStage picks StageMics' own scenes and cues instead of mapping its own: one small message per item, in order. `/sound/catalog/begin` i:revision i:scenes i:cues; then per scene `/sound/catalog/scene` s:sceneId s:code s:name i:cues, its `/sound/catalog/alias` s:sceneId s:liveStageSceneId (the LiveStage scenes a top-level scene stands for), and its `/sound/catalog/cue` s:sceneId i:cue s:cueId s:label; then `/sound/catalog/end` i:revision. It is complete when the counts in `begin` all arrived (UDP can drop one: ask again). Store the scene id and cue id, show the names.
 
 Bundles are accepted. Errors (unknown scene, no such cue) are logged, not answered.
 
@@ -235,7 +257,7 @@ The rules (`firebase/database.rules.json`): nobody can read or list `/sound` or 
 1. In the Firebase project (the same one as LiveStage's cloud sync works): **Build → Realtime Database → Create database**.
 2. **Authentication → Sign-in method → Anonymous: enable.**
 3. Publish the rules: paste `firebase/database.rules.json` in Realtime Database → Rules, or `cd firebase && npx firebase-tools deploy --only database --project <project>`. (This does not touch the Storage rules.)
-4. Host the backstage page: `pnpm ui:build`, then host the contents of `sound/dist/` (only `backstage.html` and `assets/` are needed). For Firebase Hosting add to `firebase/firebase.json`: `"hosting": { "public": "../sound/dist" }` and run `npx firebase-tools deploy --only hosting --project <project>`. The page URL is then `https://<project>.web.app/backstage.html`.
+4. Host the backstage page: `pnpm ui:build`, then host the contents of `app/dist/` (only `backstage.html` and `assets/` are needed). `firebase/firebase.json` already has the Firebase Hosting setup (it hosts `app/dist` without the operator screen, together with the mic chart): `pnpm micchart:deploy <project>` builds and deploys it with the rules (see [Mic chart](#mic-chart) before you run it). The page URL is then `https://<project>.web.app/backstage.html`.
 5. In the Sound app, Settings → Backstage → Cloud: paste the web config (`const firebaseConfig = {…}`, it needs `apiKey`, `projectId`, `databaseURL`), set **Hosted page** to the URL from step 4, and switch the mode to **Cloud**. The QR code then points at the hosted page.
 
 Until a hosted URL is set, the cloud QR code uses this computer's address (handy for testing, useless without the LAN).
@@ -246,7 +268,59 @@ Until a hosted URL is set, the cloud QR code uses this computer's address (handy
 pnpm emulator   # Firebase Auth (9099) + Realtime Database (9000) emulators with the rules (Java 11+)
 ```
 
-Then in Settings → Backstage → Cloud set Project `demo-sls`, any API key (e.g. `fake-api-key`), Emulator host `127.0.0.1`, and switch to Cloud.
+Then in Settings → Backstage → Cloud set Project `demo-mics`, any API key (e.g. `fake-api-key`), Emulator host `127.0.0.1`, and switch to Cloud. If ports 9000 / 9099 are taken, run the emulators on others and write the host as `127.0.0.1:<database port>:<auth port>`.
+
+## Mic chart
+
+About 50 speaking roles share 12 body packs, handed from actor to actor between scenes. The mic chart is a hosted web page (`micchart.html`, same look as the app) where the team plans who wears which pack in each scene. StageMics **pushes** the show there and **pulls** the packs back; it never reads the database on its own, and never during a show.
+
+**The page** (sign in with Google; only approved accounts get in). "Mic N" there is StageMics' mic N, which on this show is the desk's **Drama N** body pack for 1–12 (higher numbers are the handhelds; the Mic chart card in Settings lists which desk input each mic is, and Settings → Desk & mics changes it).
+
+- **Grid** (where the page opens): mics down, scenes across ("Scene 1", "Scene 2" … on top), each character in one colour all show, with an optional *Show photos*. Click a square to put someone from that scene's cast on that mic; drag a name to another square (mouse or finger; whoever had that mic takes the dragged person's old one); click a name for a menu to change their mic or take it off. Characters themselves come from StageMics' casts (add them there and push).
+- **Scene**: like the operator screen. Pick a scene (grouped under the act headings); each cast member gets a card with their photo, name, **actor** (editable), a big **MIC** number to change, and the mic's movement worked out from the chart: *Mic 5 · collect from James (Scene 6)* (who had it last), *Mic 5 · give to Aunt Zipporah (Scene 15)* (who has it next), *already on* / *Keep* when it is the same person, and `***` (amber) when the other person is in the very next scene. Under it the operator's **note** ("Collect and change batteries, return back to Martha"), editable.
+- **Sheet**: the producer's spreadsheet columns, Scene | Actor | Character | Mic | Collect from | Give to | Note, grouped by act, every cell editable.
+- **Flags**: *mic shared in a scene* (two people on one mic, red), *swap with no time* (`***`: a mic worn by someone in a scene and by someone else in the very next scene, amber; a scene with nobody in its cast in between counts as time to swap), and *live without a mic* (someone a cue in StageMics makes live has no mic; V.O. and crowds that no cue opens are fine). On the producer's sheet the `***` marks are exactly these.
+- **Handovers**: each mic's wearers through the show (`Jesse 1–3 → ⏱ Eliab 4`).
+- **Print**: the sheet for backstage on white paper (landscape), then each mic's handovers.
+- **Import sheet…**: an .xlsx (the "Mic Chart" tab is picked) or rows pasted from Excel / Google Sheets, columns Scene | Actor | Character | Pack | Note, with "ACT …" lines as headings. It brings in **actor names, notes and act headings**; packs stay as StageMics pushed them (rows whose pack differs are listed). Names match the scene's cast leniently ("Rabbi" for Rabbi Ezra, "Herald" / "The Herald", "Martha.", "Caleb (Shepherds)", "Deborah (Now Danny)" → Danny). Anything else is listed with a picker (that scene's cast, the same name in another scene, or anyone for the actor name only) or left out; nothing is guessed. The reader is `app/server/xlsx.ts` (no library).
+- **Admin** (admins only): **People**, the Google accounts that may see and edit (tick *admin* for those who manage the list), and **Computers**, the StageMics computers that may push and pull.
+- Changes save straight away and everyone sees them live. The line at the top says when StageMics last pushed and pulled and whether there are mic or actor changes StageMics has not pulled yet (notes and act headings stay on the chart only).
+
+**In StageMics**: Settings → Backstage → **Mic chart** shows the page's address (keep it), the Firebase project (the one in the Cloud card), the last push and pull, **Push**, **Pull…**, and *Open the mic chart* (opens it on this show, with the project's public config in the link's `#c=…`).
+
+- **Push** sends the show: scenes in running order (gone ones left out), casts, who each scene's cues make live, characters (name, 64 px photo, actor), what each mic is (the desk's name for its input once the desk has answered), and everyone's pack in every scene now. The chart's notes, act headings and actor names stay (StageMics' actor names are added). If the chart has mic or actor changes nobody pulled, it asks before replacing them.
+- **Pull…** lists what would change ("Scene 4 · Eliab: pack 3 → 5", "Eli: played by Dcn. Jide") and asks; nothing changes until you say Pull. Each scene's packs become per-scene packs (`SoundScene.mics`, the same thing the backstage page's swap writes) wherever they differ from the character's usual pack, `0` = no pack in that scene; usual packs (`defaultMic`) are left as they are. Actor names go onto the characters (also editable in Build → Characters). Scenes whose packs change lose their backstage tick. Scenes and cast members the chart did not know keep their packs. Nothing is sent to the desk.
+- Both are refused while a scene is live or the recorder runs (`micchart.push`, `micchart.pull` with `dryRun` first, `micchart.status`, `settings.micchart`; MCP `micchart_status`, `micchart_push`, `micchart_pull`).
+
+**Who gets in, and how StageMics signs in.** The database rules (`firebase/database.rules.json`, `/micchart`) decide, not the page:
+
+- People: a Google account whose verified e-mail is in `/micchart/access/people` (lower case, `.` written as `,`) may read and write the chart; one marked `admin` may also change the list and approve computers. Someone not on the list gets "Not approved" and the database refuses them anyway.
+- StageMics: each computer signs in **anonymously** once (its own account, kept in `settings.json` → `micchart`, separate from the cloud backstage's) and is refused until an admin approves it. The first Push files a request (`/micchart/access/requests/<uid>`, with the computer's name) and says so; an admin clicks **Approve** under Admin → Computers, and the next Push works. No password or key is stored, and a stranger's anonymous account gets nothing. Removing the computer in Admin cuts it off.
+- Pack numbers must be 1–64 whole numbers, stamps `{at, by}`, and nothing else can be written under a show.
+
+Database layout (per show, `/micchart/shows/<showId>/`): `show` (name, mic count and labels, scenes with cast and who is live, characters), `assign/<sceneId>/<characterId> = pack` (no entry = no pack), `actors/<characterId>`, `notes/<sceneId>/<characterId>` (≤ 500 characters), `acts/<sceneId>` (a heading before that scene), `pushed`, `pulled`, `edited` (`{at, by}`, server time; `edited` = a mic or actor changed).
+
+### Setting up the mic chart (the producer does this once; nothing is deployed by the app)
+
+1. In the Firebase project (LiveStage's): **Authentication → Sign-in method**: enable **Google** and **Anonymous**. **Realtime Database** must exist (Build → Realtime Database).
+2. Check what the project already has, because a deploy *replaces* both: **Realtime Database → Rules** (this file's `/sound` part is the cloud backstage; LiveStage's own copy, `livestage/firebase/database.rules.json`, has only that part, so deploying this one adds `/micchart` and keeps `/sound`), and **Hosting** (if the default site already hosts something, make a second site with `npx firebase-tools hosting:sites:create <project>-mics` and add `"site": "<project>-mics"` to `hosting` in `firebase/firebase.json`).
+3. Deploy the page and the rules (one command):
+
+   ```bash
+   pnpm micchart:deploy <project>
+   ```
+
+   The page is then `https://<project>.web.app/micchart.html` (or the second site's address).
+4. Make yourself the first admin (with your own Firebase login, so the rules do not apply to it; write the e-mail in lower case with `.` as `,`):
+
+   ```bash
+   npx firebase-tools database:set /micchart/access/people/name@gmail,com --data '{"admin":true,"at":0,"by":"setup"}' --project <project>
+   ```
+
+5. In StageMics, Settings → Backstage: paste the web config in the Cloud card if it is not there yet (the mode can stay Local), give this computer a name in the Mic chart card, and press **Push**. It asks to be approved: open the mic chart, sign in, Admin → Computers → **Approve**, then **Push** again.
+6. Add the team under Admin → People.
+
+To try it without a project: `pnpm emulator`, then the Cloud card as in [Trying cloud mode without a project](#trying-cloud-mode-without-a-project). *Open the mic chart* then opens this app's own copy of the page (`http://127.0.0.1:1450/micchart.html`), whose sign-in screen has a **Test sign-in** box (emulator only). Approve people with `curl -X PUT -H 'Authorization: Bearer owner' 'http://127.0.0.1:9000/micchart/access/people/test@example,com.json?ns=demo-mics-default-rtdb' -d '{"admin":true,"at":0}'`.
 
 ## Agents (MCP)
 
@@ -315,13 +389,14 @@ Every command (`app/server/spec.ts`) goes through `Engine.run()` in `app/server/
 | `app/server/http.ts` | static files, API, uploads, WebSocket, access rules |
 | `app/server/importer.ts` | LiveStage show files, packages, the agent bridge; merge |
 | `app/server/cloud.ts` | Realtime Database mirror (REST + SSE) |
+| `app/server/micchart.ts`, `micchartSync.ts`, `xlsx.ts` | the mic chart: conflicts, mic movements, the sheet import, the pull plan (pure, the page uses them too); push / pull over REST; a small .xlsx reader |
 | `app/server/audio.ts` | the Dante input: the helper's packets, the test signal, restarts, meters, no-signal |
 | `app/server/recorder.ts` | the recorder: gating by mutes, segments, crash repair and carrying on, export |
 | `app/server/wav.ts` | mono 24-bit Broadcast WAV writing, size patching, repair |
 | `native/audio/`, `scripts/build-audio.ts` | `stagemics-audio`, the capture helper (Rust, cpal), and its build into `src-tauri/binaries/` |
 | `app/server/main.ts`, `args.ts`, `window.ts`, `store.ts` | wiring, options, app window, files |
-| `app/ui/` | operator app (`index.html`: Show, Recorder, Build) and backstage page (`backstage.html`) |
+| `app/ui/` | operator app (`index.html`: Show, Recorder, Build), backstage page (`backstage.html`) and mic chart (`micchart.html`, Firebase SDK) |
 | `app/mcp.ts`, `app/check.ts` | MCP server, end-to-end check |
 | `src-tauri/`, `scripts/build-sidecar.ts`, `scripts/release.ts`, `.github/workflows/release.yml` | the desktop app, the service executable, releases and updates ([RELEASES.md](RELEASES.md)) |
 | `scripts/fake-dlive.ts` | the pretend desk |
-| `firebase/database.rules.json` | Realtime Database rules for the cloud backstage |
+| `firebase/database.rules.json`, `firebase/firebase.json` | Realtime Database rules for the cloud backstage and the mic chart; Hosting for both pages |

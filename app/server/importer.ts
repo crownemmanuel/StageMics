@@ -62,13 +62,21 @@ export function readShowPath(path: string): Incoming {
   return parseLiveStageShow(JSON.parse(readFileSync(file, "utf8")), file);
 }
 
+const BRIDGE_OFF = "LiveStage's agent bridge is not running on this computer. Pick LiveStage from “On the show network” instead (any LiveStage with the show network, on this computer or another), or import its show file";
+
+/** LiveStage's running order as it sent it over the show network (StageNet `outline`). */
+export function fromNetwork(o: { show: string; groups: { id: string; name: string }[]; scenes: { id: string; name: string; g?: string }[] }, peerName: string): Incoming {
+  const inc = parseLiveStageShow({ name: o.show || "LiveStage show", groups: o.groups, scenes: o.scenes.map((s) => ({ id: s.id, name: s.name, groupId: s.g ?? null })) }, `LiveStage on ${peerName} (show network)`);
+  return inc;
+}
+
 /** Ask the running LiveStage for its running order, through the agent bridge (read-only commands only). */
 export async function fromBridge(): Promise<Incoming> {
   let token = "";
   try {
     token = readFileSync(tokenFile(), "utf8").trim();
   } catch {
-    throw new Error("LiveStage's agent bridge is not running (start LiveStage's MCP server, or import its show file instead)");
+    throw new Error(BRIDGE_OFF);
   }
   const ws = new WebSocket(`ws://127.0.0.1:${BRIDGE_PORT}/relay?token=${token}`);
   const replies = new Map<number, (r: { result?: unknown; error?: string }) => void>();
@@ -88,7 +96,7 @@ export async function fromBridge(): Promise<Incoming> {
     });
     ws.once("error", (e) => {
       clearTimeout(t);
-      rej(new Error(`LiveStage's agent bridge is not reachable on port ${BRIDGE_PORT} (${e.message})`));
+      rej(new Error(`${BRIDGE_OFF} (port ${BRIDGE_PORT}: ${e.message})`));
     });
     ws.once("close", (code) => {
       clearTimeout(t);

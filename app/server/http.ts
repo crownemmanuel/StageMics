@@ -18,6 +18,7 @@ import { charById } from "./logic.ts";
 import { SOUND_API_VERSION, SOUND_COMMANDS } from "./spec.ts";
 import { MCP_INSTRUCTIONS, mcpCallTool, mcpToolList } from "./mcpTools.ts";
 import { PHOTO_DIR, writeAtomic } from "./store.ts";
+import { onShowNetwork, type ShowNetwork } from "./peers.ts";
 
 /** MCP protocol versions this endpoint answers (newest first). */
 const MCP_VERSIONS = ["2025-06-18", "2025-03-26", "2024-11-05"];
@@ -58,7 +59,7 @@ export function lanAddresses(): { address: string; name: string }[] {
   return out.sort((x, y) => x.rank - y.rank).map(({ address, name }) => ({ address, name }));
 }
 
-export function startHttp(engine: Engine, port: number, logBook: LogBook, log: (m: string) => void) {
+export function startHttp(engine: Engine, port: number, logBook: LogBook, log: (m: string) => void, net: () => ShowNetwork | null = () => null) {
   const operatorOk = (req: IncomingMessage) => isLoopback(req.socket.remoteAddress) || engine.settings.allowRemoteOperator;
 
   function links() {
@@ -74,7 +75,9 @@ export function startHttp(engine: Engine, port: number, logBook: LogBook, log: (
     return { ip, local, cloud, hosted: !!c.hostedUrl, active: engine.settings.sync.mode === "cloud" ? cloud : local };
   }
 
-  const fullState = () => ({ apiVersion: SOUND_API_VERSION, show: engine.show, runtime: engine.rt, pending: engine.pendingMics(), settings: engine.settings, links: links(), log: logBook.lines.slice(-80) });
+  /** Settings as the screens get them: Shader's pairing key is never sent, only whether there is one ("•"). */
+  const screenSettings = () => ({ ...engine.settings, shader: { ...engine.settings.shader, key: engine.settings.shader.key ? "•" : "" } });
+  const fullState = () => ({ apiVersion: SOUND_API_VERSION, show: engine.show, runtime: engine.rt, pending: engine.pendingMics(), settings: screenSettings(), links: links(), log: logBook.lines.slice(-80) });
 
   async function runCmd(cmd: string, args: Record<string, unknown>, source: Source) {
     try {
@@ -104,6 +107,10 @@ export function startHttp(engine: Engine, port: number, logBook: LogBook, log: (
     if (path === "/api/ping") return json(res, 200, { app: "stagemics", apiVersion: SOUND_API_VERSION, version: engine.rt.appVersion });
 
     if (path === "/mcp") return mcpHttp(req, res);
+
+    // Another StageMics on the show network offering its show, or asking for this one (peers.ts). These only
+    // put a question on this operator screen; they never import or export anything by themselves.
+    if (path.startsWith("/api/peer/")) return peerRoute(req, res, path);
 
     if (path.startsWith("/api/")) {
       if (!operatorOk(req)) return json(res, 403, { ok: false, error: "The Sound app's API only answers this computer" });
@@ -203,6 +210,27 @@ export function startHttp(engine: Engine, port: number, logBook: LogBook, log: (
       return res.end();
     }
     return json(res, 200, out);
+  }
+
+  async function peerRoute(req: IncomingMessage, res: ServerResponse, path: string) {
+    const n = net();
+    if (!n) return json(res, 404, { ok: false, error: "The show network is off on that computer" });
+    const ip = (req.socket.remoteAddress ?? "").replace(/^::ffff:/i, "");
+    if (!onShowNetwork(ip)) return json(res, 403, { ok: false, error: "Only computers on the show network" });
+    // Never a web page: only another StageMics (no Origin header).
+    if (req.headers.origin) return json(res, 403, { ok: false, error: "cross-origin request refused" });
+    try {
+      if (req.method === "POST" && path === "/api/peer/offer") return json(res, 200, { ok: true, ...n.offered(ip, await readJson(req, 66_000_000)) });
+      if (req.method === "POST" && path === "/api/peer/request") return json(res, 200, { ok: true, ...n.requested(ip, await readJson(req, 100_000)) });
+      const m = /^\/api\/peer\/(offer|request)\/([\w-]{8,64})$/.exec(path);
+      if (req.method === "GET" && m) {
+        const o = n.outcome(m[2]);
+        return o ? json(res, 200, { ok: true, ...o }) : json(res, 404, { ok: false, state: "expired", error: "unknown" });
+      }
+    } catch (e) {
+      return json(res, e instanceof UserError ? 409 : 500, { ok: false, error: e instanceof Error ? e.message : String(e) });
+    }
+    return json(res, 404, { ok: false, error: "not found" });
   }
 
   async function uploadPhoto(req: IncomingMessage, res: ServerResponse, id: string) {
@@ -321,7 +349,7 @@ export function startHttp(engine: Engine, port: number, logBook: LogBook, log: (
     const op: Record<string, unknown> = { t: "patch" };
     if (what.show) op.show = engine.show;
     if (what.settings) {
-      op.settings = engine.settings;
+      op.settings = screenSettings();
       op.links = links();
     }
     if (what.runtime || what.show) {

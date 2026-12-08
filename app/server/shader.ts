@@ -108,7 +108,14 @@ export class ShaderLink {
   constructor(host: ShaderHost) {
     this.host = host;
     this.state = this.load();
-    this.st = { state: "off", target: "", error: null, app: null, version: null, recording: null, take: null, pending: this.state.outbox.length, clock: null, lastContact: null, recent: this.state.recent };
+    this.st = { state: "off", target: "", error: null, app: null, version: null, recording: null, take: null, pending: this.state.outbox.length, clock: null, lastContact: null, recent: this.state.recent, canRecord: null, offerStart: null };
+  }
+
+  /** "Don't ask again tonight": no offer to start a recording before this. */
+  private quietUntil = 0;
+  private get canRecord(): boolean | null {
+    const c = this.cfg.can;
+    return c ? c.includes("record") : null;
   }
 
   private get cfg() {
@@ -135,7 +142,13 @@ export class ShaderLink {
     if (sc) {
       const p = this.add("scene.enter", sceneLabel(sc), now, this.enterFields(sc, false));
       this.state.scene = { id: sc.id, code: sc.code, name: sc.name, at: now, enterId: p?.id ?? randomUUID(), sentTo: p?.take ?? null };
-    } else this.state.scene = null;
+      // Shader is connected but not recording, and lets this StageMics start it: offer, after the scene is live.
+      // Only a flag for the operator screen: nothing here waits on Shader.
+      this.st.offerStart = this.cfg.enabled && this.st.state === "connected" && this.st.recording === false && this.canRecord === true && now >= this.quietUntil ? { sceneId: sc.id, code: sc.code, name: sc.name, at: now } : null;
+    } else {
+      this.state.scene = null;
+      this.st.offerStart = null;
+    }
     this.save();
     this.kick();
   }
@@ -320,6 +333,8 @@ export class ShaderLink {
     this.st.app = isStr(j.app) ? j.app : "Shader";
     this.st.version = isStr(j.version) ? j.version : null;
     this.st.recording = recording;
+    this.st.canRecord = this.canRecord;
+    if (recording) this.st.offerStart = null;
     this.st.take = recording ? { id: this.answer.id!, name: this.answer.name, startedUtc: this.answer.startedUtc } : null;
     this.st.lastContact = Date.now();
   }
@@ -468,6 +483,57 @@ export class ShaderLink {
     if (!force && key === this.lastKey) return;
     this.lastKey = key;
     this.host.changed();
+  }
+
+  // ---------------------------------------------------------------- starting a recording (docs/SHADER-STAGENET.md §6)
+
+  private startError(r: { status: number; json: Record<string, unknown> }): string {
+    const why = isStr(r.json.error) ? r.json.error : null;
+    if (r.status === 401) return "Shader refused the pairing key: pair again";
+    if (r.status === 403) return "Shader does not let this StageMics start recordings (on Shader: allow it in the paired list)";
+    if (r.status === 404) return "This Shader cannot be started from StageMics (update Shader)";
+    if (r.status === 422) return `Shader does not know ${why ?? "those cameras"}`;
+    if (r.status === 503) return `Shader cannot start: ${why ?? "its pre-flight check failed"}`;
+    return `Shader answered ${r.status}${why ? `: ${why}` : ""}`;
+  }
+
+  /** Shader's cameras, with the ones it records by default. Read-only. */
+  async inputs() {
+    if (!this.cfg.enabled) throw new Error("The Shader link is off");
+    const r = await this.request("GET", "/inputs");
+    if (r.status !== 200) throw new Error(this.startError(r));
+    const list = Array.isArray(r.json.inputs) ? (r.json.inputs as Record<string, unknown>[]) : [];
+    return {
+      recording: r.json.recording === true,
+      inputs: list.filter((i) => isStr(i.id)).map((i) => ({ id: String(i.id), name: isStr(i.name) ? i.name : String(i.id), signal: i.signal === true, format: isStr(i.format) ? i.format : null, default: i.default === true })),
+    };
+  }
+
+  /** Start a recording on Shader: its default cameras or the ones given. Shader runs its own pre-flight. Never stops one. */
+  async startRecording(o: { inputs?: "default" | string[]; name?: string }) {
+    if (!this.cfg.enabled) throw new Error("The Shader link is off");
+    const inputs = Array.isArray(o.inputs) ? o.inputs.map(String).slice(0, 32) : "default";
+    if (Array.isArray(inputs) && !inputs.length) throw new Error("Pick at least one camera");
+    const name = (o.name?.trim() || `${this.host.show().name} · ${new Date().toLocaleDateString("en-GB", { day: "numeric", month: "short" })}`).slice(0, 120);
+    const r = await this.request("POST", "/recordings/start", JSON.stringify({ inputs, name, requestId: randomUUID() }));
+    if (r.status !== 200 && r.status !== 201) {
+      const msg = this.startError(r);
+      this.host.log(`shader: recording not started: ${msg}`);
+      throw new Error(msg);
+    }
+    this.st.offerStart = null;
+    const take = isStr(r.json.sessionName) ? r.json.sessionName : name;
+    this.host.log(`shader: ${r.status === 201 ? "started recording" : "already recording"} “${take}”`);
+    // The next poll sees the take; a scene that is live gets its marker with its real start time (settle()).
+    this.kick();
+    return { started: r.status === 201, already: r.status === 200, take, inputs: Array.isArray(r.json.inputs) ? r.json.inputs : inputs };
+  }
+
+  /** Not now, or not again tonight (12 h). */
+  dismissOffer(tonight: boolean) {
+    this.st.offerStart = null;
+    if (tonight) this.quietUntil = Date.now() + 12 * 3600_000;
+    this.publish();
   }
 
   status() {

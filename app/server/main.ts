@@ -19,6 +19,10 @@ import { Engine, UserError } from "./engine.ts";
 import { lanAddresses, startHttp, type LogBook } from "./http.ts";
 import { fromBridge, importSources, mergeImport, parseLiveStageShow, readShowPath, topLevelOnly } from "./importer.ts";
 import { OscServer } from "./osc.ts";
+import { ShowNetwork } from "./peers.ts";
+import { StageNetNode } from "./stagenet.ts";
+import { SOUND_PROTOCOL_VERSION } from "../../shared/soundProtocol.ts";
+import { SOUND_API_VERSION } from "./spec.ts";
 import { DATA_DIR, loadSettings, loadShow } from "./store.ts";
 import { openAppWindow } from "./window.ts";
 
@@ -97,6 +101,8 @@ const settings = loadSettings(log);
 let osc: OscServer | null = null;
 let http: ReturnType<typeof startHttp> | null = null;
 let cloud: CloudSync | null = null;
+let stagenet: StageNetNode | null = null;
+let shownet: ShowNetwork | null = null;
 
 const engine = new Engine(
   show,
@@ -106,6 +112,7 @@ const engine = new Engine(
       http?.broadcast(what);
       if (what.settings) cloud?.reconfigure();
       if (what.show || what.runtime) cloud?.changed();
+      stagenet?.changed();
     },
     mic: (n, name, live) => osc?.mic(n, name, live),
     cue: (sceneId, cue) => osc?.cue(sceneId, cue),
@@ -116,11 +123,15 @@ const engine = new Engine(
   READONLY_DESK,
 );
 
-engine.hooks.importSources = importSources;
+engine.hooks.importSources = async () => ({ ...(await importSources()), network: shownet?.liveStagePeers() ?? [] });
 engine.hooks.importLiveStage = async (a) => {
   const from = String(a.from ?? "local");
   let inc;
   if (from === "bridge") inc = await fromBridge();
+  else if (from === "network") {
+    if (!shownet) throw new UserError("The show network is off on this computer");
+    inc = await shownet.liveStageScenes(a);
+  }
   else if (from === "json") {
     if (typeof a.json !== "string") throw new UserError("json is required");
     let raw: unknown;
@@ -176,7 +187,43 @@ const refreshLan = () => {
 engine.rt.lan = lanAddresses();
 setInterval(refreshLan, 15000).unref();
 
-http = startHttp(engine, HTTP_PORT, logBook, log);
+// The show network (StageNet, shared/stagenet.ts): announce this StageMics, list the others, move shows.
+if (process.env.SOUND_STAGENET !== "off") {
+  stagenet = new StageNetNode({
+    dataDir: DATA_DIR,
+    log,
+    changed: () => shownet?.sync(),
+    onPairAsk: (m, from, reply) => shownet?.shader.incoming(m, from, reply),
+    here: () => {
+      const d = engine.settings.desk;
+      const deskOn = d.mode === "desk" && !READONLY_DESK;
+      const connected = deskOn && engine.rt.desk.status === "connected";
+      const ls = engine.rt.livestage;
+      return {
+        app: "stagemics",
+        version: VERSION,
+        ports: { http: HTTP_PORT, ...(engine.rt.osc.status === "listening" ? { osc: engine.rt.osc.port } : {}) },
+        protocols: { stagenet: 1, sound: SOUND_PROTOCOL_VERSION, api: SOUND_API_VERSION },
+        show: engine.show.name,
+        showMachine: connected,
+        busy: shownet?.busy() ?? null,
+        ...(engine.rt.manual?.on ? { takeover: true } : {}),
+        status: (engine.rt.manual?.on ? "MANUAL TAKEOVER · " : "") + (d.mode === "dry" ? "Dry run (no desk)" : READONLY_DESK ? `Desk read-only · ${d.host}` : `Desk ${engine.rt.desk.status} · ${d.host}`),
+        links: [
+          { to: "dlive", target: `${d.host}:${d.port}`, ok: d.mode === "dry" ? null : engine.rt.desk.status === "connected" },
+          ...(ls.lastAt && ls.from ? [{ to: "livestage", target: ls.from, ok: Date.now() - ls.lastAt < 60_000 }] : []),
+          ...(engine.settings.shader.enabled ? [{ to: "shader", target: `${engine.settings.shader.host}:${engine.settings.shader.port}`, ok: engine.rt.shader.state === "connected" ? true : engine.rt.shader.state === "connecting" ? null : false }] : []),
+        ],
+      };
+    },
+  });
+  shownet = new ShowNetwork({ engine, node: stagenet, httpPort: HTTP_PORT, log, changed: () => engine.runtimeChanged() });
+  engine.rt.network = shownet.rt;
+  engine.hooks.network = (cmd, a) => shownet!.run(cmd, a);
+  void stagenet.start().then(() => shownet?.sync());
+}
+
+http = startHttp(engine, HTTP_PORT, logBook, log, () => shownet);
 pushLog = (l) => http?.sendLog(l);
 /** (Re)open the OSC listener from the settings. A port that is taken is reported on screen, not fatal. */
 async function startOsc() {
@@ -228,6 +275,8 @@ function shutdown() {
   stopping = true;
   log("stopping");
   cloud?.stop();
+  stagenet?.close();
+  shownet?.close();
   // The desktop app waits 3 s before it kills the service: finish the recording's files well within that.
   const done = Promise.race([engine.shutdown(), new Promise((r) => setTimeout(r, 2000))]);
   osc?.close();

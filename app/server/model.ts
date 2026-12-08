@@ -31,6 +31,8 @@ export interface Character {
   thumb: string | null;
   /** Mic this character wears unless a scene says otherwise. */
   defaultMic: number | null;
+  /** Who plays the part ("Sister Miata"), from the mic chart or typed in. */
+  actor?: string;
 }
 
 /** Mic n (1-based) is the desk input `channel`, and reaches this computer on Dante Virtual Soundcard channel `dante`. */
@@ -85,7 +87,7 @@ export interface SoundScene {
   /** Set when a re-import no longer finds this scene in LiveStage; kept with its cues until removed. */
   removed: boolean;
   cast: string[];
-  /** Per-scene mic for a character (set backstage), overriding the character's default mic. */
+  /** Per-scene mic for a character (set backstage or by the mic chart), overriding the character's default mic. 0 = no mic in this scene. */
   mics: Record<string, number>;
   /** When `mics` last changed (ms), so the cloud backstage can tell whose change is newer. */
   micsAt: number;
@@ -176,7 +178,7 @@ export interface CloudSettings {
   apiKey: string;
   projectId: string;
   databaseURL: string;
-  /** "127.0.0.1" to use the local Firebase emulators (Auth 9099, Database 9000). */
+  /** "127.0.0.1" to use the local Firebase emulators (Auth 9099, Database 9000), or "host:dbPort:authPort". */
   emulatorHost: string;
   /** Where the static backstage page is hosted once deployed (e.g. https://my-show.web.app/backstage.html). */
   hostedUrl: string;
@@ -185,6 +187,20 @@ export interface CloudSettings {
   /** Anonymous Firebase account of this Sound app (kept so it stays the owner of its show). */
   refreshToken: string;
   uid: string;
+}
+
+/** The mic chart (docs/APP.md, "Mic chart"): pushed to and pulled from the Firebase project of `sync.cloud`. */
+export interface MicChartSettings {
+  /** The hosted chart page; "" = https://<project>.web.app/micchart.html. */
+  hostedUrl: string;
+  /** How this computer shows up for the admin who approves it. */
+  computerName: string;
+  /** This computer's own anonymous Firebase account (an admin approves it once on the chart page). */
+  refreshToken: string;
+  uid: string;
+  /** Last push / pull from this computer (local time) and the show it was for. */
+  pushed: { showId: string; at: number } | null;
+  pulled: { showId: string; at: number } | null;
 }
 
 export interface Settings {
@@ -206,6 +222,7 @@ export interface Settings {
   shader: ShaderSettings;
   /** Set the cast's faders to their saved levels (plus tonight's trims) when a scene goes live. */
   recallLevels: boolean;
+  micchart: MicChartSettings;
 }
 
 export interface ShaderSettings {
@@ -213,8 +230,12 @@ export interface ShaderSettings {
   /** The computer running Shader (127.0.0.1 = this one) and its recorder port. */
   host: string;
   port: number;
-  /** The pairing key Shader shows: sent as a Bearer token, never logged. */
+  /** The pairing key Shader shows: sent as a Bearer token, never logged, never sent to the screens. */
   key: string;
+  /** The Shader paired over the show network (its StageNet id): its new address is followed when it moves. '' = typed by hand. */
+  peerId: string;
+  /** What Shader allowed when it approved the pairing ("markers", "record"); null = not known (a pasted key, or Shader asked). */
+  can: string[] | null;
 }
 
 /** "device": an audio input of this computer (the Dante Virtual Soundcard); "test": a built-in test signal. */
@@ -227,6 +248,11 @@ export interface AudioSettings {
   rate: number;
   /** A mic whose level stays below this (dBFS) for 2 s has "no signal": pack off, dead battery, out of range. */
   noSignalDb: number;
+  /**
+   * The Dante feed is muted with the channel (e.g. Direct Outs that follow the mute): a muted mic is silent
+   * whatever its pack does, so signal is only judged on live mics. Off when Dante comes before the mute (tie lines).
+   */
+  feedFollowsMutes: boolean;
 }
 export interface RecorderSettings {
   /** Where recordings go; "" = "StageMics Recordings" in the home folder. */
@@ -265,6 +291,8 @@ export interface Runtime {
   /** Send levels the desk reports, keyed by sendKey(). */
   sends: Record<string, number>;
   livestage: { lastAt: number | null; from: string | null; protocol: number | null; lastCommand: string | null };
+  /** Manual takeover: show commands from outside the operator screen (OSC, API, agents) are ignored, counted and logged. */
+  manual: { on: boolean; since: number | null; ignored: number; last: { cmd: string; from: string; at: number } | null };
   /** The OSC listener as it is now. */
   osc: { status: "off" | "listening" | "error"; port: number; error: string | null };
   cloud: { status: "off" | "connecting" | "live" | "error"; error: string | null; at: number | null };
@@ -284,6 +312,8 @@ export interface Runtime {
    * last scene they had one, carried into the next scenes' recalled levels. Kept in live.json for the day.
    */
   trims: Record<string, number>;
+  /** The show network (StageNet): who is out there, questions from other StageMics, show transfers. Set by main.ts. */
+  network?: import("./peers.ts").NetworkRuntime;
 }
 
 /** One marker event as the screens see it. */
@@ -313,6 +343,10 @@ export interface ShaderStatus {
   clock: { rttMs: number; uncertaintyMs: number; skewMs: number | null; at: number } | null;
   lastContact: number | null;
   recent: ShaderEventInfo[];
+  /** Shader allowed this StageMics to start recordings (true), did not (false), or it is not known (null). */
+  canRecord: boolean | null;
+  /** A scene went live while Shader was not recording: offer to start (the operator screen asks). */
+  offerStart: { sceneId: string; code: string; name: string; at: number } | null;
 }
 
 export interface AudioStatus {
@@ -467,6 +501,13 @@ export const TRIM_MIN_DB = 0.6;
 
 export const isKind = (k: string, list: DliveKind[]) => list.includes(k as DliveKind);
 
+/** "127.0.0.1" (the standard ports) or "host:dbPort:authPort" for the Firebase emulators. */
+export function emulatorPorts(h: string): { host: string; db: number; auth: number } {
+  const [host, db, auth] = h.trim().split(":");
+  const port = (v: string | undefined, d: number) => (v && /^\d+$/.test(v) && +v > 0 && +v < 65536 ? +v : d);
+  return { host: host || "127.0.0.1", db: port(db, 9000), auth: port(auth, 9099) };
+}
+
 export function uid(prefix: string) {
   return `${prefix}_${Date.now().toString(36).slice(-5)}${Math.random().toString(36).slice(2, 8)}`;
 }
@@ -526,10 +567,11 @@ export function defaultSettings(): Settings {
     },
     allowRemoteOperator: false,
     network: { oscEnabled: true, oscPort: 1451 },
-    audio: { source: "off", device: "", rate: 0, noSignalDb: -70 },
+    audio: { source: "off", device: "", rate: 0, noSignalDb: -70, feedFollowsMutes: true },
     recorder: { folder: "", preRollMs: 100, postRollMs: 250 },
-    shader: { enabled: false, host: "127.0.0.1", port: 9202, key: "" },
+    shader: { enabled: false, host: "127.0.0.1", port: 9202, key: "", peerId: "", can: null },
     recallLevels: true,
+    micchart: { hostedUrl: "", computerName: "", refreshToken: "", uid: "", pushed: null, pulled: null },
   };
 }
 
@@ -613,6 +655,7 @@ export function migrateShow(raw: unknown): SoundShow {
       photo: typeof c.photo === "string" && c.photo ? c.photo : null,
       thumb: typeof c.thumb === "string" && c.thumb.startsWith("data:image/") ? c.thumb : null,
       defaultMic: typeof c.defaultMic === "number" ? c.defaultMic : null,
+      ...(typeof c.actor === "string" && c.actor.trim() ? { actor: c.actor.trim().slice(0, 80) } : {}),
     };
   });
   const amount = (a: unknown): FxAmount => (a === "light" || a === "full" ? a : "medium");
@@ -740,6 +783,7 @@ export function migrateSettings(raw: unknown): Settings {
       device: str(audio.device).slice(0, 200),
       rate: [44100, 48000, 88200, 96000].includes(num(audio.rate, 0)) ? num(audio.rate, 0) : 0,
       noSignalDb: Math.max(-96, Math.min(-20, num(audio.noSignalDb, d.audio.noSignalDb))),
+      feedFollowsMutes: audio.feedFollowsMutes !== false,
     },
     recorder: { folder: str(rec.folder).slice(0, 1000), preRollMs: ms(rec.preRollMs, d.recorder.preRollMs), postRollMs: ms(rec.postRollMs, d.recorder.postRollMs) },
     shader: {
@@ -750,7 +794,17 @@ export function migrateSettings(raw: unknown): Settings {
         return p >= 1 && p <= 65535 ? p : d.shader.port;
       })(),
       key: str(obj(r.shader).key).trim().slice(0, 500),
+      peerId: str(obj(r.shader).peerId).slice(0, 64),
+      can: Array.isArray(obj(r.shader).can) ? (obj(r.shader).can as unknown[]).filter((c): c is string => typeof c === "string").slice(0, 8) : null,
     },
     recallLevels: r.recallLevels !== false,
+    micchart: (() => {
+      const m = obj(r.micchart);
+      const stamp = (v: unknown) => {
+        const o = obj(v);
+        return typeof o.showId === "string" && o.showId && typeof o.at === "number" ? { showId: o.showId, at: o.at } : null;
+      };
+      return { hostedUrl: str(m.hostedUrl).trim().slice(0, 500), computerName: str(m.computerName).trim().slice(0, 60), refreshToken: str(m.refreshToken), uid: str(m.uid), pushed: stamp(m.pushed), pulled: stamp(m.pulled) };
+    })(),
   };
 }

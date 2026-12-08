@@ -84,6 +84,8 @@ export interface LiveFile {
   bases: Record<string, Record<string, number>>;
   /** Tonight's running level trims per character (dB), see Runtime.trims. */
   trims?: Record<string, number>;
+  /** Manual takeover was on: it stays on after a restart. */
+  manual?: boolean;
   savedAt: number;
 }
 
@@ -93,7 +95,7 @@ export function loadLive(): LiveFile | null {
     if (!raw || typeof raw !== "object") return null;
     // Older than a day: a previous show, not this one.
     if (Date.now() - (raw.savedAt ?? 0) > 24 * 3600 * 1000) return null;
-    return { activeSceneId: raw.activeSceneId ?? null, nextSceneId: raw.nextSceneId ?? null, nextPinned: !!raw.nextPinned, cue: raw.cue ?? -1, fx: raw.fx ?? {}, bases: raw.bases ?? {}, trims: Object.fromEntries(Object.entries(raw.trims ?? {}).filter((e): e is [string, number] => typeof e[1] === "number" && Number.isFinite(e[1]))), savedAt: raw.savedAt };
+    return { manual: raw.manual === true, activeSceneId: raw.activeSceneId ?? null, nextSceneId: raw.nextSceneId ?? null, nextPinned: !!raw.nextPinned, cue: raw.cue ?? -1, fx: raw.fx ?? {}, bases: raw.bases ?? {}, trims: Object.fromEntries(Object.entries(raw.trims ?? {}).filter((e): e is [string, number] => typeof e[1] === "number" && Number.isFinite(e[1]))), savedAt: raw.savedAt };
   } catch {
     return null;
   }

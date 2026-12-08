@@ -125,6 +125,13 @@ export function DantePage() {
       <AlwaysTracks />
 
       <Card title="No signal">
+        <label className="flex items-start gap-3 text-[15px] font-extrabold">
+          <input type="checkbox" className="mt-0.5 size-5 shrink-0 accent-[#B8F25C]" checked={au.feedFollowsMutes} onChange={(e) => set({ feedFollowsMutes: e.target.checked })} />
+          <span>
+            The Dante feed follows the desk's mutes
+            <span className="block text-[13px] text-ghost">On: a muted mic is silent on Dante whatever its pack does (Direct Outs set to follow the mute), so StageMics only warns about mics that are live (check the next scene's packs on the desk meters). Turn it off once Dante comes before the mute (I/O → Tie Lines from the mic sockets): StageMics then hears every pack all the time and warns about the next scene too.</span>
+          </span>
+        </label>
         <div className="flex flex-wrap items-center gap-3">
           <span className="text-[15px] font-extrabold">A pack counts as off when its level stays below</span>
           <EditText value={String(au.noSignalDb)} onCommit={(v) => Number.isFinite(Number(v)) && set({ noSignalDb: Number(v) })} className="field h-10 w-[80px] px-2 text-center text-base" ariaLabel="No-signal level" maxLength={4} />

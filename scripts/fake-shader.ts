@@ -1,5 +1,6 @@
-// A pretend Shader video recorder: the three endpoints StageMics uses (shader/docs/stagemics-markers.md),
-// so the scene-marker link can be tried without Shader. Prints every marker it saves.
+// A pretend Shader video recorder: the endpoints StageMics uses (shader/docs/stagemics-markers.md, and the
+// remote start of docs/SHADER-STAGENET.md: GET /inputs, POST /recordings/start), so the scene-marker link can be
+// tried without Shader. Prints every marker it saves.
 //
 //   node scripts/fake-shader.ts [--port 9202] [--key <pairing key>] [--idle]
 //
@@ -27,6 +28,20 @@ export class FakeShader {
   loseAcks = 0;
   /** The fake's monotonic clock runs this far from this computer's wall clock (ms), like another computer. */
   clockMs: number;
+  /** Cameras for GET /inputs; `default` ones are recorded by a start with inputs "default". */
+  inputs = [
+    { id: "in1", name: "Wide", signal: true, format: "1080p30", default: true },
+    { id: "in2", name: "Close", signal: true, format: "1080p30", default: true },
+    { id: "in3", name: "Balcony", signal: false, format: "1080p30", default: false },
+  ];
+  /** Remote start allowed for this key (403 NOT_ALLOWED when false). */
+  allowStart = true;
+  /** When set, a start fails its pre-flight with 503 and this error. */
+  preflight: string | null = null;
+  /** Hold every answer this long (ms): a slow Shader. */
+  delayMs = 0;
+  /** Starts asked for: requestId, inputs recorded, name. */
+  starts: { requestId: string; inputs: string[]; name: string }[] = [];
   private server: Server | null = null;
   private readonly mono0 = process.hrtime.bigint();
 
@@ -78,6 +93,7 @@ export class FakeShader {
     };
     let raw = "";
     for await (const c of req) raw += c;
+    if (this.delayMs) await new Promise((r) => setTimeout(r, this.delayMs));
     if (this.key && req.headers.authorization !== `Bearer ${this.key}`) return send(401, { status: "rejected", code: "UNAUTHORIZED", error: "Wrong or missing pairing key" });
     const url = req.url ?? "";
     if (req.method === "GET" && url === "/recorder/v1/session") {
@@ -90,6 +106,28 @@ export class FakeShader {
     if (req.method === "POST" && url === "/recorder/v1/clock/probe") {
       const j = JSON.parse(raw || "{}");
       return send(200, { t1: j.t1, t2: String(t2), t3: String(this.ticks()), sessionClockId: "fake-mono", ticksPerSecond: "1000000000", utc: String(Date.now()) });
+    }
+    if (req.method === "GET" && url === "/recorder/v1/inputs") return send(200, { inputs: this.inputs, recording: !!this.take });
+    if (req.method === "POST" && url === "/recorder/v1/recordings/start") {
+      if (req.headers.origin) return send(403, { status: "rejected", code: "ORIGIN", error: "cross-origin request refused" });
+      if (!this.allowStart) return send(403, { status: "rejected", code: "NOT_ALLOWED", error: "This StageMics may send markers but not start recordings" });
+      let j: { inputs?: unknown; name?: unknown; requestId?: unknown };
+      try {
+        j = JSON.parse(raw || "{}");
+      } catch {
+        return send(400, { status: "rejected", code: "BAD_JSON", error: "Not JSON" });
+      }
+      const ids = j.inputs === "default" ? this.inputs.filter((i) => i.default).map((i) => i.id) : Array.isArray(j.inputs) ? j.inputs.map(String) : [];
+      const unknown = ids.filter((id) => !this.inputs.some((i) => i.id === id));
+      if (!ids.length || unknown.length) return send(422, { status: "rejected", code: "UNKNOWN_INPUT", error: unknown.length ? `Unknown inputs: ${unknown.join(", ")}` : "No inputs" });
+      const again = this.starts.find((x) => x.requestId === j.requestId);
+      const body = () => ({ recordingSessionId: this.take!.id, sessionName: this.take!.name, inputs: again?.inputs ?? ids });
+      if (again || this.take) return send(200, body());
+      if (this.preflight) return send(503, { status: "rejected", code: "PREFLIGHT", error: this.preflight });
+      const name = typeof j.name === "string" && j.name ? j.name : "Remote take";
+      this.starts.push({ requestId: String(j.requestId ?? ""), inputs: ids, name });
+      this.startTake(name);
+      return send(201, body());
     }
     const m = /^\/recorder\/v1\/sessions\/([^/]+)\/events$/.exec(url);
     if (req.method === "POST" && m) {

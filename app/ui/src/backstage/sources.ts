@@ -1,7 +1,7 @@
 // Where the backstage page gets its data: the Sound app over the LAN (WebSocket), or Firebase's Realtime
 // Database over REST + EventSource when it is hosted (cloud mode, config in the URL's #c=…).
 
-import type { BackstageView } from "../../../server/model.ts";
+import { emulatorPorts, type BackstageView } from "../../../server/model.ts";
 
 export interface SourceState {
   view: BackstageView | null;
@@ -207,7 +207,7 @@ export function cloudSource(c: CloudConfig): Source {
   let tokenAt = 0;
   let mirror: Mirror = {};
   let es: EventSource | null = null;
-  const authBase = c.emu ? `http://${c.emu}:9099/` : "https://";
+  const authBase = c.emu ? `http://${emulatorPorts(c.emu).host}:${emulatorPorts(c.emu).auth}/` : "https://";
   const path = `sound/${c.show}/${c.join}`;
   const url = (p: string) => `${c.db}/${p}.json?auth=${encodeURIComponent(idToken)}${c.ns ? `&ns=${encodeURIComponent(c.ns)}` : ""}`;
 

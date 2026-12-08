@@ -140,7 +140,7 @@ function rawCmd(name: string, args: Record<string, unknown>): Promise<unknown> {
       const timer = setTimeout(() => {
         waiting.delete(id);
         fail(new Error(`${name}: no answer from the Sound service`));
-      }, name === "mics.detect" || name === "import.livestage" || name === "audio.devices" || name === "rec.stop" ? 20000 : 6000);
+      }, name === "micchart.push" || name === "micchart.pull" ? 45000 : name === "mics.detect" || name === "import.livestage" || name === "audio.devices" || name === "rec.stop" ? 20000 : 6000);
       waiting.set(id, { ok, fail, timer });
       sock.send(JSON.stringify({ t: "cmd", id, cmd: name, args }));
     });

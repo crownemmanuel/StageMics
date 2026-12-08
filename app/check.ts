@@ -5,12 +5,15 @@
 // and an agent (MCP) would. The Dante input is the built-in test signal: it checks the no-signal alerts, a
 // recording (per character, following the mutes, across a mic change), its export and a crash mid-recording.
 // A pretend Shader (scripts/fake-shader.ts) checks the scene markers sent to the video recorder.
+// The mic chart: its conflict rules as plain functions, then push → edit → pull against a Firebase emulator
+// this check starts on its own ports (SOUND_CHECK_EMU=host:dbPort:authPort reuses one already running there;
+// SOUND_CHECK_NO_EMULATOR=1 skips that part).
 //
 //   node app/check.ts [--keep]   (--keep leaves the scratch folder for a look)
 
 import { spawn, type ChildProcess } from "node:child_process";
 import { createSocket } from "node:dgram";
-import { closeSync, existsSync, mkdtempSync, openSync, readdirSync, readFileSync, readSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, Socket, type AddressInfo } from "node:net";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -20,10 +23,14 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { DliveParser, dbToLevel, dliveFader, dliveMute, type DliveEvent } from "../shared/dlive.ts";
-import { SOUND_OSC, SOUND_OSC_REPLY } from "../shared/soundProtocol.ts";
+import { SOUND_OSC, SOUND_OSC_REPLY, SOUND_PROTOCOL_VERSION } from "../shared/soundProtocol.ts";
 import { decodeOsc, encodeOsc, type OscMessage } from "./server/osc.ts";
 import { readWavInfo } from "./server/wav.ts";
 import { FakeShader } from "../scripts/fake-shader.ts";
+import { assignMic, effectiveMic } from "./server/logic.ts";
+import { chartIssues, packMoves, packTimeline, planImport, planPull, sheetRows, type ChartAssign, type ChartShow } from "./server/micchart.ts";
+import { readXlsxSheet } from "./server/xlsx.ts";
+import { emulatorPorts, migrateShow } from "./server/model.ts";
 
 const here = dirname(fileURLToPath(import.meta.url));
 // Override with SOUND_CHECK_HTTP / _OSC / _DESK when something else on this computer holds these ports.
@@ -34,7 +41,7 @@ const SHADER = Number(process.env.SOUND_CHECK_SHADER ?? 1462);
 let fake: FakeShader | null = null;
 const data = mkdtempSync(join(tmpdir(), "sound-check-"));
 const recDir = join(data, "rec");
-writeFileSync(join(data, "settings.json"), JSON.stringify({ version: 1, desk: { host: "127.0.0.1", port: DESK_PORT, baseChannel: 12, mode: "desk" }, audio: { source: "test" }, recorder: { folder: recDir } }));
+writeFileSync(join(data, "settings.json"), JSON.stringify({ version: 1, desk: { host: "127.0.0.1", port: DESK_PORT, baseChannel: 12, mode: "desk" }, audio: { source: "test", feedFollowsMutes: false }, recorder: { folder: recDir } }));
 
 let failures = 0;
 const ok = (label: string, cond: boolean, detail = "") => {
@@ -63,9 +70,90 @@ const startDesk = () => start(join(here, "..", "scripts", "fake-dlive.ts"), ["--
 
 // ---------------------------------------------------------------- the pieces
 
+/** A minimal .xlsx (stored, uncompressed zip) with one tab, to test the reader. */
+function makeXlsx(tab: string, rows: (string | number)[][]): Uint8Array {
+  const strings: string[] = [];
+  const esc = (t: string) => t.replace(/&/g, "&amp;").replace(/</g, "&lt;");
+  const cells = rows.map((r, i) => `<row r="${i + 1}">${r.map((v, j) => {
+    const ref = `${String.fromCharCode(65 + j)}${i + 1}`;
+    if (typeof v === "number") return `<c r="${ref}"><v>${v}.0</v></c>`;
+    if (v === "") return `<c r="${ref}"/>`;
+    strings.push(v);
+    return `<c r="${ref}" t="s"><v>${strings.length - 1}</v></c>`;
+  }).join("")}</row>`).join("");
+  const files: [string, string][] = [
+    ["xl/workbook.xml", `<workbook><sheets><sheet name="Other" sheetId="1" r:id="rId1"/><sheet name="${tab}" sheetId="2" r:id="rId2"/></sheets></workbook>`],
+    ["xl/_rels/workbook.xml.rels", `<Relationships><Relationship Id="rId1" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Target="worksheets/sheet2.xml"/></Relationships>`],
+    ["xl/sharedStrings.xml", `<sst>${strings.map((t, i) => (i === 0 ? `<si><r><t>${esc(t.slice(0, 5))}</t></r><r><t xml:space="preserve">${esc(t.slice(5))}</t></r></si>` : `<si><t>${esc(t)}</t></si>`)).join("")}</sst>`],
+    ["xl/worksheets/sheet1.xml", `<worksheet><sheetData/></worksheet>`],
+    ["xl/worksheets/sheet2.xml", `<worksheet><sheetData>${cells}</sheetData></worksheet>`],
+  ];
+  const enc = new TextEncoder();
+  const parts: Uint8Array[] = [];
+  const central: Uint8Array[] = [];
+  let off = 0;
+  for (const [name, text] of files) {
+    const n = enc.encode(name);
+    const d = enc.encode(text);
+    const h = new DataView(new ArrayBuffer(30));
+    h.setUint32(0, 0x04034b50, true);
+    h.setUint32(18, d.length, true);
+    h.setUint32(22, d.length, true);
+    h.setUint16(26, n.length, true);
+    parts.push(new Uint8Array(h.buffer), n, d);
+    const c = new DataView(new ArrayBuffer(46));
+    c.setUint32(0, 0x02014b50, true);
+    c.setUint32(20, d.length, true);
+    c.setUint32(24, d.length, true);
+    c.setUint16(28, n.length, true);
+    c.setUint32(42, off, true);
+    central.push(new Uint8Array(c.buffer), n);
+    off += 30 + n.length + d.length;
+  }
+  const cdSize = central.reduce((t, x) => t + x.length, 0);
+  const e = new DataView(new ArrayBuffer(22));
+  e.setUint32(0, 0x06054b50, true);
+  e.setUint16(10, files.length, true);
+  e.setUint32(12, cdSize, true);
+  e.setUint32(16, off, true);
+  const all = [...parts, ...central, new Uint8Array(e.buffer)];
+  const out = new Uint8Array(all.reduce((t, x) => t + x.length, 0));
+  let p = 0;
+  for (const x of all) {
+    out.set(x, p);
+    p += x.length;
+  }
+  return out;
+}
+
+
+// The Firebase emulator for the mic chart (Auth + Realtime Database with firebase/database.rules.json). It
+// takes ~10 s to start, so it boots in the background while the desk checks run.
+const EMU = emulatorPorts(process.env.SOUND_CHECK_EMU ?? "127.0.0.1:9470:9479");
+const EMU_HOST = `${EMU.host}:${EMU.db}:${EMU.auth}`;
+const emuUp = async () => {
+  try {
+    return (await fetch(`http://${EMU.host}:${EMU.db}/.json?ns=x`, { signal: AbortSignal.timeout(1000) })).status > 0;
+  } catch {
+    return false;
+  }
+};
+let emulator: ChildProcess | null = null;
+const emuLog: string[] = [];
+if (!process.env.SOUND_CHECK_NO_EMULATOR && !(await emuUp())) {
+  const dir = join(data, "firebase");
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, "database.rules.json"), readFileSync(join(here, "..", "firebase", "database.rules.json")));
+  writeFileSync(join(dir, "firebase.json"), JSON.stringify({ database: { rules: "database.rules.json" }, emulators: { auth: { port: EMU.auth }, database: { port: EMU.db }, ui: { enabled: false }, singleProjectMode: true } }));
+  emulator = spawn(process.platform === "win32" ? "npx.cmd" : "npx", ["-y", "firebase-tools@15.34.0", "emulators:start", "--only", "auth,database", "--project", "demo-mics"], { cwd: dir, detached: process.platform !== "win32", stdio: ["ignore", "pipe", "pipe"] });
+  emulator.stdout!.on("data", (d) => emuLog.push(String(d)));
+  emulator.stderr!.on("data", (d) => emuLog.push(String(d)));
+  emulator.on("error", (e) => emuLog.push(e.message));
+}
+
 let desk = startDesk();
 await sleep(400);
-const startService = () => start(join(here, "server", "main.ts"), [], { SOUND_DATA_DIR: data, SOUND_HTTP_PORT: String(HTTP), SOUND_OSC_PORT: String(OSC) });
+const startService = () => start(join(here, "server", "main.ts"), [], { SOUND_DATA_DIR: data, SOUND_HTTP_PORT: String(HTTP), SOUND_OSC_PORT: String(OSC), SOUND_STAGENET_PORT: process.env.SOUND_CHECK_STAGENET ?? "51449", SLS_AGENT_PORT: "51431" });
 let service = startService();
 
 async function api(cmd: string, args: Record<string, unknown> = {}) {
@@ -176,10 +264,41 @@ try {
 
   // ---- OSC from LiveStage
   osc(SOUND_OSC.ping, 1);
-  ok("/sound/ping → /sound/hello", await until(() => replies.some((m) => m.address === SOUND_OSC_REPLY.hello && m.args[0] === 1 && m.args[2] === 1)));
+  ok("/sound/ping → /sound/hello", await until(() => replies.some((m) => m.address === SOUND_OSC_REPLY.hello && m.args[0] === SOUND_PROTOCOL_VERSION && m.args[2] === 1)));
+  // ---- the catalog (protocol v2): LiveStage picks StageMics' own scenes and cues, by id
+  const hello = replies.find((m) => m.address === SOUND_OSC_REPLY.hello)!;
+  ok("hello carries the catalog revision", typeof hello.args[3] === "number" && (hello.args[3] as number) > 0, JSON.stringify(hello.args));
+  const port = (udp.address() as { port: number }).port;
+  replies.length = 0;
+  osc(SOUND_OSC.catalog, port);
+  ok("/sound/catalog: begin … end arrives", await until(() => replies.some((m) => m.address === SOUND_OSC_REPLY.catalogEnd)));
+  const cb = replies.find((m) => m.address === SOUND_OSC_REPLY.catalogBegin)!;
+  const cScenes = replies.filter((m) => m.address === SOUND_OSC_REPLY.catalogScene);
+  const cCues = replies.filter((m) => m.address === SOUND_OSC_REPLY.catalogCue);
+  ok("… with every scene and cue it announced, and the same revision as hello", !!cb && cb.args[1] === cScenes.length && cb.args[2] === cCues.length && cb.args[0] === hello.args[3] && replies.find((m) => m.address === SOUND_OSC_REPLY.catalogEnd)!.args[0] === hello.args[3], `${cScenes.length} scenes, ${cCues.length} cues`);
   osc(SOUND_OSC.sceneActivate, "demo_7");
   ok("/sound/scene/activate demo_7: Mary + Martha live on the desk", await until(() => sawMute(77, false) && sawMute(80, false)));
   ok("… Gabriel stays muted", !sawMute(79, false));
+  const cueQ2 = cCues.find((m) => m.args[0] === "demo_7" && m.args[1] === 2)!;
+  osc(SOUND_OSC.cueGo, "demo_7", cueQ2.args[2] as string);
+  ok("Go to cue by cue id (from the catalog)", await until(async () => (await status()).cue?.n === 2), String(cueQ2?.args[2]));
+  osc(SOUND_OSC.sceneActivate, "demo_7");
+  await until(async () => (await status()).cue?.n === 1);
+  // ---- Manual takeover: remote show commands are ignored (counted), the operator still runs the show
+  const mt = await api("manual.set", { on: true });
+  ok("manual takeover on", mt.ok && mt.result.on === true);
+  osc(SOUND_OSC.ping, SOUND_PROTOCOL_VERSION);
+  ok("… hello says so (5th value 1)", await until(() => replies.some((m) => m.address === SOUND_OSC_REPLY.hello && m.args[4] === 1)));
+  osc(SOUND_OSC.sceneActivate, "demo_4");
+  ok("… LiveStage's scene change is ignored and counted", await until(async () => ((await status()) as any).manual.ignored >= 1) && ((await status()) as any).activeScene?.id === "demo_7");
+  const viaApi = await api("cue.go", { scene: "demo_7", cue: 2 });
+  ok("… the API is refused too, with a reason", !viaApi.ok && /Manual takeover/.test(viaApi.error ?? "") && (await status()).cue?.n === 1);
+  const mcpOff = await fetch(`http://127.0.0.1:${HTTP}/api/cmd`, { method: "POST", headers: { "Content-Type": "application/json", "X-Sound-Source": "mcp" }, body: JSON.stringify({ cmd: "manual.set", args: { on: false } }) }).then((r) => r.json()) as { ok: boolean };
+  ok("… an agent cannot end it", !mcpOff.ok && ((await status()) as any).manual.on === true);
+  await api("manual.set", { on: false });
+  osc(SOUND_OSC.sceneActivate, "demo_7");
+  osc(SOUND_OSC.cueGo, "demo_7", 1);
+  ok("… off again: LiveStage's commands work", await until(async () => ((await status()) as any).manual.on === false && (await status()).cue?.n === 1));
   ok("… /sound/state/mic replies (1 Mary 1)", await until(() => replies.some((m) => m.address === SOUND_OSC_REPLY.mic && m.args[0] === 1 && m.args[1] === "Mary" && m.args[2] === 1)));
   ok("… /sound/state/cue demo_7 1", replies.some((m) => m.address === SOUND_OSC_REPLY.cue && m.args[0] === "demo_7" && m.args[1] === 1));
 
@@ -372,6 +491,16 @@ try {
   }));
   await api("audio.testSignal", { channel: 8, on: true });
   ok("… and back on", await until(async () => (await signal(8)) === true, 2000));
+  // The Dante feed follows the desk's mutes: only live mics are judged; a muted one is unknown, not "no signal".
+  await api("settings.audio", { feedFollowsMutes: true });
+  await api("audio.testSignal", { channel: 8, on: false });
+  ok("feed follows the mutes: a muted mic with its pack off shows no warning", await until(async () => (await signal(8)) === undefined, 3500) && (await micLive(8)) === false);
+  await api("mic", { who: "8", live: true });
+  ok("… unmuted, the dead pack shows no signal straight away", await until(async () => (await signal(8)) === false, 3500));
+  await api("mic", { who: "8", live: false });
+  await api("audio.testSignal", { channel: 8, on: true });
+  await api("settings.audio", { feedFollowsMutes: false });
+  ok("… setting off again: every mic is judged", await until(async () => (await signal(8)) === true && (await signal(1)) === true, 3500));
 
   // ---- the recorder: Mary is on mic 1 in scene 4 and (since the backstage swap) mic 3 in scene 7
   osc(SOUND_OSC.panic);
@@ -609,6 +738,215 @@ try {
   const q1 = await api("rec.stop");
   ok("… and Stop ends it", q1.ok && q1.result.stopped === q0.result.id);
 
+  // ---- the mic chart: conflict rules (plain functions)
+  {
+    const C = (name: string) => ({ name, gender: "male" as const, palette: 0, thumb: "" });
+    const show: ChartShow = {
+      name: "T", micCount: 12,
+      scenes: [
+        { id: "s1", code: "1", name: "One", cast: ["A", "B", "G"] },
+        { id: "s2", code: "2", name: "Two", cast: ["C", "A", "H"] },
+        { id: "s3", code: "3", name: "Song", cast: [] },
+        { id: "s4", code: "4", name: "Four", cast: ["D", "E", "H2"] },
+        { id: "s5", code: "5", name: "Five", cast: ["F"] },
+      ],
+      characters: Object.fromEntries(["A", "B", "C", "D", "E", "F", "G", "H", "H2"].map((k) => [k, C(k)])),
+    };
+    const assign: ChartAssign = { s1: { A: 1, B: 1, G: 3 }, s2: { C: 1, A: 3, H: 4 }, s4: { D: 2, H2: 4 }, s5: { F: 2 } };
+    const issues = chartIssues({ show, assign });
+    const k = issues.map((i) => (i.kind === "same" ? `same ${i.pack} ${i.sceneId} ${i.chars}` : i.kind === "next" ? `next ${i.pack} ${i.fromScene}>${i.toScene} ${i.from}>${i.to}` : `nopack ${i.sceneId} ${i.char}`));
+    ok("chart: two characters on one pack in a scene is flagged", k.includes("same 1 s1 A,B"), k.join(" | "));
+    ok("chart: a pack worn by someone else in the very next scene is flagged", k.includes("next 1 s1>s2 A,B>C") && k.includes("next 2 s4>s5 D>F"), k.join(" | "));
+    ok("chart: … also when both are in both scenes (G hands pack 3 to A)", k.includes("next 3 s1>s2 G>A"), k.join(" | "));
+    ok("chart: a scene in between (s3, nobody speaks) is time to swap", !k.some((x) => x.startsWith("next 4")), k.join(" | "));
+    ok("chart: a speaking part with no pack is listed", k.includes("nopack s4 E") && k.length === 5, k.join(" | "));
+    const keep = chartIssues({ show, assign: { s1: { A: 5 }, s2: { A: 5, C: 6 } } });
+    ok("chart: the same character on the same pack in the next scene is fine", !keep.some((i) => i.kind !== "nopack"), JSON.stringify(keep));
+    const t1 = packTimeline({ show, assign }, 1).map((r) => `${r.chars}@${r.scenes}`);
+    const t4 = packTimeline({ show, assign }, 4).map((r) => `${r.chars}@${r.scenes}`);
+    ok("chart: pack timelines (who wears it, scene by scene)", t1.join(" ") === "A,B@s1 C@s2" && t4.join(" ") === "H@s2 H2@s4", `${t1} / ${t4}`);
+
+    // Pull: per-scene packs (overriding the usual pack where they differ, 0 = none); usual packs stay.
+    const sm = migrateShow({
+      showId: "sshow_t", name: "T",
+      characters: [{ id: "a", name: "Abe", gender: "male", defaultMic: 1 }, { id: "b", name: "Bea", gender: "female", defaultMic: null }, { id: "c", name: "Cy", gender: "male", defaultMic: null }],
+      scenes: [{ id: "x", code: "1", name: "X", order: 1, cast: ["a", "b"] }, { id: "y", code: "2", name: "Y", order: 2, cast: ["a", "b"] }, { id: "z", code: "3", name: "Z", order: 3, cast: ["a", "c"] }],
+    });
+    const plan = planPull(sm, {
+      show: { name: "T", micCount: 12, scenes: [{ id: "x", code: "1", name: "X", cast: ["a", "b"] }, { id: "y", code: "2", name: "Y", cast: ["a", "b"] }, { id: "z", code: "3", name: "Z", cast: ["a"] }, { id: "gone", code: "9", name: "Gone", cast: [] }], characters: {} },
+      assign: { x: { a: 2, b: 1 }, y: { a: 1 }, z: {} },
+      actors: { a: "Segun", b: "Sister Miata" },
+    });
+    ok("pull plan: per-scene packs where they differ from the usual one, 0 for none; usual packs untouched", JSON.stringify(plan.apply.sceneMics) === JSON.stringify({ x: { a: 2, b: 1 }, y: {}, z: { a: 0 } }), JSON.stringify(plan.apply.sceneMics));
+    ok("pull plan: lists the changes a performer notices", plan.changes.map((c) => `${c.code}${c.name}${c.from}>${c.to}`).join(" ") === "1Abe1>2 1Beanull>1 3Abe1>null", plan.changes.map((c) => `${c.code}${c.name}${c.from}>${c.to}`).join(" "));
+    ok("pull plan: actor names from the chart", plan.actors.map((x) => `${x.name}=${x.to}`).join(" ") === "Abe=Segun Bea=Sister Miata", JSON.stringify(plan.actors));
+    ok("pull plan: scenes and cast the chart did not have are left alone and said", plan.skipped.some((t) => /Gone/.test(t)) && plan.skipped.some((t) => /Cy/.test(t)), JSON.stringify(plan.skipped));
+    const bad = planPull(sm, { show: { name: "T", micCount: 12, scenes: [{ id: "x", code: "1", name: "X", cast: ["a"] }], characters: {} }, assign: { x: { a: 40 } } });
+    ok("pull plan: a pack above the show's mic count is refused", bad.invalid.length === 1 && !bad.apply.sceneMics.x.a, JSON.stringify(bad.invalid));
+
+    // The producer's sheet (Salvation 2026, "Mic Chart" tab, trimmed): its "***" are exactly the next-scene rule.
+    const sheet = [
+      ["Scene ", "", "Characters", "", ""],
+      ["          ACT I: The Promise"],
+      ["Scene 5: Nothing is Broken", "Segun", "Joseph", "12", "Keep"],
+      ["", "", "Tamar", "2", "Collect and give to Rabbi in scene 6 ***"],
+      ["", "", "Noa ", "3", "Collect and give to small child in scene 6 ***"],
+      ["", "", "James", "5", ""],
+      ["Scene 6: The Betrothal", "", "Joseph ", "12", "Keep"],
+      ["", "", "Rabbi", "2", "Keep"],
+      ["", "", "Small Child ", "3", "Collect and change batteries, give to Noa in scene 13"],
+      ["", "", "James", "5", "Collect and give to Gabriel in scene 7 ***"],
+      ["", "", "Martha Friend", "", ""],
+      ["Scene 7: \"You are not going to believe this\"", "", "Gabriel", "5", "Collect and change batteries, return back to Gabriel"],
+      ["         Intermission"],
+      ["         Act II: Son of David"],
+      ["Act II Opening: Rewind "],
+      ["Scene 14: The road back", "", "Traveller 1", "9", "Collect and give to crowd member 2 in scene 15 ***"],
+      ["", "", "The Herald", "8", ""],
+      ["", "", "Martha. ", "6", ""],
+      ["Scene 15: No room in the house of David", "", "Crowd member 2 ", "9", "Collect and give to Asher in scene 17"],
+      ["", "", "Benny (Now Danny)", "3", ""],
+      ["", "", "Caleb (Shepherds)", "7", "Collect"],
+      ["", "", "Madman", "6", "Collect"],
+    ];
+    const rows = sheetRows(sheet);
+    ok("sheet rows: scene carried down, act headings kept (Intermission and Opening lines skipped)", rows.length === 17 && rows[0].act === "ACT I: The Promise" && rows.find((r) => r.character === "Traveller 1")?.act === "Act II: Son of David" && rows[3].scene === "Scene 5: Nothing is Broken", JSON.stringify(rows.slice(0, 2)));
+    const ids = ["joseph", "tamar", "noa", "james", "rabbi", "child", "martha", "gabriel", "trav1", "herald", "crowd2", "danny", "caleb", "tombs"];
+    const nm: Record<string, string> = { joseph: "Joseph", tamar: "Tamar", noa: "Noa", james: "James", rabbi: "Rabbi Ezra", child: "Small Child", martha: "Martha", gabriel: "Gabriel", trav1: "Traveller 1", herald: "Herald", crowd2: "Crowd Member 2", danny: "Danny", caleb: "Caleb", tombs: "Man from the Tombs" };
+    const sc5: ChartShow = {
+      name: "S", micCount: 15,
+      scenes: [
+        { id: "g5", code: "7", name: "Scene 5 · Joseph Finds Love", cast: ["joseph", "tamar", "noa", "james"] },
+        { id: "g6", code: "8", name: "Scene 6 · The Betrothal", cast: ["joseph", "rabbi", "child", "james", "martha"] },
+        { id: "g7", code: "9", name: "Scene 7 · The Big News", cast: ["gabriel"] },
+        { id: "g14", code: "17", name: "Scene 14 · The Journey", cast: ["trav1", "herald", "martha"] },
+        { id: "g15", code: "18", name: "Scene 15 · No Room", cast: ["crowd2", "danny", "caleb", "tombs"] },
+      ],
+      characters: Object.fromEntries(ids.map((k) => [k, C(nm[k])])),
+    };
+    const imp = planImport({ show: sc5, assign: {} }, rows);
+    const got = Object.fromEntries(imp.matches.filter((m) => m.charId).map((m) => [m.row.character.trim(), m.charId]));
+    ok("import: names match despite Rabbi / The Herald / Martha. / (Now Danny) / (Shepherds)", got["Rabbi"] === "rabbi" && got["The Herald"] === "herald" && got["Martha."] === "martha" && got["Benny (Now Danny)"] === "danny" && got["Caleb (Shepherds)"] === "caleb" && got["Small Child"] === "child", JSON.stringify(got));
+    const un = imp.matches.filter((m) => !m.charId).map((m) => m.row.character.trim());
+    ok("import: what does not match is listed, not guessed (Martha Friend is not Martha, Madman)", un.join(",") === "Martha Friend,Madman", un.join(","));
+    ok("import: act headings land on the first scene after them", imp.acts.g5 === "ACT I: The Promise" && imp.acts.g14 === "Act II: Son of David", JSON.stringify(imp.acts));
+    const sheetAssign: ChartAssign = {};
+    for (const m of imp.matches) if (m.charId && m.sceneId && m.row.pack) (sheetAssign[m.sceneId] ??= {})[m.charId] = m.row.pack;
+    const tight = chartIssues({ show: sc5, assign: sheetAssign }).flatMap((i) => (i.kind === "next" ? [`${i.pack}:${i.from.map((x) => nm[x])}>${i.to.map((x) => nm[x])}`] : []));
+    ok("the sheet's *** handovers are exactly the next-scene clashes", tight.join(" | ") === "2:Tamar>Rabbi Ezra | 3:Noa>Small Child | 5:James>Gabriel | 9:Traveller 1>Crowd Member 2", tight.join(" | "));
+    const mv = packMoves({ show: sc5, assign: sheetAssign }, "g6", "james");
+    const mv2 = packMoves({ show: sc5, assign: sheetAssign }, "g6", "rabbi");
+    ok("pack moves: James keeps 5 from scene 5, gives it to Gabriel straight after; Rabbi collects 2 from Tamar (tight)", mv?.keptFrom?.sceneId === "g5" && mv?.give?.chars[0] === "gabriel" && mv.give.tight && mv2?.collect?.chars[0] === "tamar" && mv2.collect.tight, JSON.stringify([mv, mv2]));
+
+    // The .xlsx reader (stored zip entries, shared strings, rich text, numbers).
+    const xlsx = makeXlsx("Mic Chart", [["Scene 1: Joseph is Back!", "Segun", "Joseph", 12, "Keep & go"], ["", "", "Benny", 3, "Collect"]]);
+    const back = await readXlsxSheet(xlsx, "mic chart");
+    ok("xlsx: a tab read back as rows", JSON.stringify(back) === JSON.stringify([["Scene 1: Joseph is Back!", "Segun", "Joseph", "12", "Keep & go"], ["", "", "Benny", "3", "Collect"]]), JSON.stringify(back));
+    const y = sm.scenes[1];
+    y.mics = { b: 0 };
+    sm.characters[1].defaultMic = 1;
+    ok("a 0 override means no mic in that scene, whatever the default", effectiveMic(sm, y, "b") === null && effectiveMic(sm, sm.scenes[0], "b") === 1);
+    const z = sm.scenes[2];
+    z.mics = {};
+    assignMic(sm, z, "c", 1);
+    ok("assign: whoever loses a mic to someone with none gets none (not their default back)", effectiveMic(sm, z, "c") === 1 && effectiveMic(sm, z, "a") === null, JSON.stringify(z.mics));
+  }
+
+  // ---- the mic chart against the Firebase emulator: push, edit on the "page", pull back
+  if (process.env.SOUND_CHECK_NO_EMULATOR) console.log("skip mic chart emulator checks (SOUND_CHECK_NO_EMULATOR)");
+  else {
+    const up = await until(emuUp, 60_000);
+    ok(`Firebase emulator on ${EMU_HOST}`, up, up ? "" : emuLog.join("").slice(-600));
+    if (up) {
+      const DB = `http://${EMU.host}:${EMU.db}`;
+      const NS = "ns=demo-mics-default-rtdb";
+      const AUTH = `http://${EMU.host}:${EMU.auth}/identitytoolkit.googleapis.com/v1`;
+      const admin = async (method: string, path: string, body?: unknown) => {
+        const r = await fetch(`${DB}/${path}.json?${NS}`, { method, headers: { Authorization: "Bearer owner" }, body: body === undefined ? undefined : JSON.stringify(body) });
+        return r.json() as Promise<any>;
+      };
+      const google = async (email: string) => {
+        const r = await fetch(`${AUTH}/accounts:signInWithIdp?key=fake`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ requestUri: "http://localhost", returnSecureToken: true, postBody: `id_token=${encodeURIComponent(JSON.stringify({ sub: email, email, email_verified: true }))}&providerId=google.com` }) });
+        return ((await r.json()) as { idToken: string }).idToken;
+      };
+      const as = async (token: string, method: string, path: string, body?: unknown) => fetch(`${DB}/${path}.json?auth=${encodeURIComponent(token)}&${NS}`, { method, body: body === undefined ? undefined : JSON.stringify(body) });
+      await admin("PUT", "micchart", null);
+      await api("scene.end");
+      await api("settings.sync", { cloud: { apiKey: "fake-api-key", projectId: "demo-mics", databaseURL: "", emulatorHost: EMU_HOST } });
+      await api("settings.micchart", { computerName: "Check booth" });
+      const st = (await api("micchart.status")).result;
+      ok("mic chart status: the emulator page is this app's own copy, with the config in the link", st.ready && st.url === `http://127.0.0.1:${HTTP}/micchart.html` && /#show=.+&c=/.test(st.open), JSON.stringify(st));
+      const page = await fetch(st.url);
+      ok("… and the app serves micchart.html", page.status === 200 && /Mic chart/.test(await page.text()));
+
+      // Two speakers in a scene of our own: Ruth on mic 5 by default, Naomi with none.
+      const ruth = (await api("character.save", { name: "Ruth", gender: "female", defaultMic: 5 })).result.id as string;
+      const naomi = (await api("character.save", { name: "Naomi", gender: "female", defaultMic: null })).result.id as string;
+      const own = (await api("scene.add", { name: "Chart scene", code: "C1" })).result.id as string;
+      await api("scene.cast", { scene: own, cast: [ruth, naomi] });
+      await api("assign", { scene: own, character: naomi, mic: 6 });
+      await api("cue.add", { scene: own, label: "Both" });
+      const list = (await api("scenes.list")).result as { id: string; code: string; cast: { id: string; name: string; mic: number | null }[] }[];
+      const sc = list.find((x) => x.id === own)!;
+      const act = await api("scene.activate", { scene: sc.id });
+      ok("(scene C1 live)", act.ok && ((await status()) as any).activeScene?.id === sc.id, act.error);
+      const live1 = await api("micchart.pull", { dryRun: true });
+      const live2 = await api("micchart.push");
+      ok("pull is refused while a scene is live (and push too)", !live1.ok && /live scene/.test(live1.error ?? "") && !live2.ok && /live scene/.test(live2.error ?? ""), `${live1.error} / ${live2.error}`);
+      await api("scene.end");
+
+      const first = await api("micchart.push");
+      const reqs = (await admin("GET", "micchart/access/requests")) ?? {};
+      const uid = Object.keys(reqs)[0];
+      ok("a computer nobody approved cannot push: it files a request and says how to approve it", !first.ok && /Check booth/.test(first.error ?? "") && reqs[uid]?.name === "Check booth", `${first.error} ${JSON.stringify(reqs)}`);
+      await admin("PUT", `micchart/access/computers/${uid}`, { name: "Check booth", by: "check", at: Date.now() });
+      await admin("PUT", "micchart/access/people/ed@example,com", { by: "check", at: Date.now() });
+      const pushed = await api("micchart.push");
+      const remoteShows = (await admin("GET", "micchart/shows")) ?? {};
+      const id = Object.keys(remoteShows)[0];
+      const remote = remoteShows[id];
+      ok("approved: push sends scenes, casts and packs", pushed.ok && remote?.show?.scenes?.length === pushed.result.scenes && remote.pushed?.by === "Check booth" && remote.assign?.[sc.id]?.[sc.cast[0].id] === (sc.cast[0].mic ?? undefined), JSON.stringify(pushed.error ?? pushed.result));
+
+      // Someone on the page: Ed (approved) moves the first cast member to another pack, takes the second's away.
+      const ed = await google("ed@example.com");
+      const stranger = await google("stranger@example.com");
+      ok("rules: someone not on the list cannot read the chart", (await as(stranger, "GET", "micchart/shows")).status === 401);
+      const a = sc.cast[0];
+      const b = sc.cast[1];
+      const to = a.mic === 12 ? 11 : 12;
+      const edit = await as(ed, "PATCH", `micchart/shows/${id}`, { [`assign/${sc.id}/${a.id}`]: to, [`assign/${sc.id}/${b.id}`]: null, edited: { at: { ".sv": "timestamp" }, by: "ed@example.com" } });
+      ok("rules: an approved person edits the chart", edit.status === 200, String(edit.status));
+      ok("rules: … but not with a pack number that makes no sense", (await as(ed, "PATCH", `micchart/shows/${id}`, { [`assign/${sc.id}/${a.id}`]: 99 })).status === 401);
+
+      const over = await api("micchart.push");
+      ok("push is refused while the chart has changes nobody pulled", !over.ok && /ed@example\.com/.test(over.error ?? ""), over.error);
+      const dry = await api("micchart.pull", { dryRun: true });
+      const want = [`Scene ${sc.code} · ${a.name}: ${a.mic == null ? "no pack" : `pack ${a.mic}`} → pack ${to}`, `Scene ${sc.code} · ${b.name}: ${b.mic == null ? "no pack" : `pack ${b.mic}`} → no pack`];
+      ok("pull dry run lists what would change", dry.ok && want.every((w) => dry.result.changes.includes(w)) && dry.result.edited?.by === "ed@example.com", JSON.stringify(dry.result?.changes ?? dry.error));
+      const stale = await api("micchart.pull", { sig: "nope" });
+      ok("… a pull for another dry run's changes is refused", !stale.ok && /changed since/.test(stale.error ?? ""));
+      const pull = await api("micchart.pull", { sig: dry.result.sig });
+      const after = ((await api("scenes.list")).result as typeof list).find((x) => x.id === sc.id)!;
+      ok("pull applies it: the new pack, and no pack", pull.ok && after.cast.find((c) => c.id === a.id)?.mic === to && after.cast.find((c) => c.id === b.id)?.mic == null, JSON.stringify(pull.error ?? after.cast));
+      ok("… stamped as pulled on the chart", (await admin("GET", `micchart/shows/${id}/pulled`))?.by === "Check booth");
+      const again = await api("micchart.push", { dryRun: true });
+      ok("… so push is free again, and pushes the same packs back", again.ok && again.result.unpulledEdits === null && (await api("micchart.push")).ok && (await admin("GET", `micchart/shows/${id}/assign/${sc.id}/${a.id}`)) === to && (await admin("GET", `micchart/shows/${id}/assign/${sc.id}/${b.id}`)) === null);
+      const nothing = await api("micchart.pull", { dryRun: true });
+      ok("… and a second pull has nothing to do", nothing.ok && nothing.result.changes.length === 0, JSON.stringify(nothing.result?.changes));
+      // Notes and actor names from the page: the actor comes into StageMics, and a push keeps both on the chart.
+      await as(ed, "PATCH", `micchart/shows/${id}`, { [`actors/${a.id}`]: "Sister Ruth", [`notes/${sc.id}/${a.id}`]: "Collect and change batteries", [`acts/${sc.id}`]: "Act I", edited: { at: { ".sv": "timestamp" }, by: "ed@example.com" } });
+      const dry2 = await api("micchart.pull", { dryRun: true });
+      ok("pull brings actor names too", dry2.ok && dry2.result.actors.includes("Ruth: played by Sister Ruth") && dry2.result.changes.length === 0, JSON.stringify(dry2.result ?? dry2.error));
+      const pull2 = await api("micchart.pull", { sig: dry2.result.sig });
+      const pushed2 = await api("micchart.push");
+      ok("… and a push afterwards keeps the chart's notes, act headings and actor names", pull2.ok && pushed2.ok && (await admin("GET", `micchart/shows/${id}/notes/${sc.id}/${a.id}`)) === "Collect and change batteries" && (await admin("GET", `micchart/shows/${id}/acts/${sc.id}`)) === "Act I" && (await admin("GET", `micchart/shows/${id}/actors/${a.id}`)) === "Sister Ruth", JSON.stringify(pushed2.error ?? ""));
+      ok("rules: a note longer than 500 characters is refused", (await as(ed, "PATCH", `micchart/shows/${id}`, { [`notes/${sc.id}/${a.id}`]: "x".repeat(501) })).status === 401);
+      await api("scene.remove", { scene: own });
+      await api("character.remove", { id: ruth });
+      await api("character.remove", { id: naomi });
+    }
+  }
+
   // ---- top-level only: one scene per LiveStage group, and LiveStage's cue for a scene inside it still lands
   const grouped = {
     name: "Test show",
@@ -630,11 +968,26 @@ try {
   ok("… LiveStage activating a scene inside group 2 makes group 2 live", await until(async () => ((await status()) as any).activeScene?.id === "g2"));
   const again = await api("import.livestage", { from: "json", json: JSON.stringify(grouped), dryRun: true });
   ok("… later imports stay top level", again.ok && again.result.topLevel === true && again.result.added.length === 0, JSON.stringify(again.result ?? again.error));
+
+  // ---- a character's new default mic can replace the mics they have in single scenes
+  await api("assign", { scene: "scene_c", character: "ch_mary", mic: 4 });
+  await api("character.save", { id: "ch_mary", name: "Mary", defaultMic: 2, applyToScenes: true });
+  const after2 = (await (await fetch(`http://127.0.0.1:${HTTP}/api/state`)).json()) as any;
+  ok("character mic applied to every scene: the scene's own mic is dropped", !("ch_mary" in after2.show.scenes.find((s: any) => s.id === "scene_c").mics) && after2.show.characters.find((c: any) => c.id === "ch_mary").defaultMic === 2);
 } catch (e) {
   failures++;
   console.log(`FAIL ${e instanceof Error ? e.stack : e}`);
 } finally {
   for (const p of procs) p.kill("SIGTERM");
+  // The emulator (npx → firebase-tools → java) is its own process group: stop all of it.
+  if (emulator?.pid) {
+    try {
+      if (process.platform === "win32") emulator.kill();
+      else process.kill(-emulator.pid, "SIGTERM");
+    } catch {
+      /* already gone */
+    }
+  }
   await fake?.close();
   surface.destroy();
   udp.close();

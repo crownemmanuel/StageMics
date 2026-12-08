@@ -270,7 +270,10 @@ function SceneRun({ show, rt, scene, active, pending, strays, openFx, openMusic 
  */
 function NextSignal({ show, rt }: { show: SoundShow; rt: Runtime }) {
   const next = sceneById(show, nextSceneFor(show, rt));
+  const followsMutes = useOp((s) => s.settings?.audio.feedFollowsMutes ?? true);
   if (!rt.signal || !next) return null;
+  // The Dante feed is muted with the channel: the next scene's packs cannot be heard until they go live.
+  if (followsMutes) return null;
   const cast = castWithMics(show, next).filter((c) => c.mic != null && rt.signal![c.mic] !== undefined);
   if (!cast.length) return null;
   const silent = cast.filter((c) => rt.signal![c.mic!] === false);

@@ -11,7 +11,8 @@ export const presetById = (show: SoundShow, id: string) => show.presets.find((p)
 /** The mic a character wears in a scene (the scene's backstage assignment, else their default). */
 export function effectiveMic(show: SoundShow, scene: SoundScene | null, charId: string): number | null {
   const m = scene?.mics[charId];
-  if (typeof m === "number") return m;
+  // 0: no mic in this scene (the mic chart can say so for someone who has a default mic).
+  if (typeof m === "number") return m > 0 ? m : null;
   return charById(show, charId)?.defaultMic ?? null;
 }
 
@@ -223,13 +224,13 @@ export function assignMic(show: SoundShow, scene: SoundScene, charId: string, mi
   const old = effectiveMic(show, scene, charId);
   for (const id of scene.cast) {
     if (id !== charId && effectiveMic(show, scene, id) === mic) {
-      if (old != null) scene.mics[id] = old;
-      else delete scene.mics[id];
+      // Whoever had the mic takes the other one's old mic, or none (0 when they would fall back to a default).
+      scene.mics[id] = old ?? 0;
     }
   }
   scene.mics[charId] = mic;
   // Keep the file tidy: an assignment equal to the default is not an override.
-  for (const id of Object.keys(scene.mics)) if (charById(show, id)?.defaultMic === scene.mics[id]) delete scene.mics[id];
+  for (const id of Object.keys(scene.mics)) if ((charById(show, id)?.defaultMic ?? 0) === scene.mics[id]) delete scene.mics[id];
 }
 
 /** LiveStage's display numbers ("3", "2.1"): grouped scenes share a number, the same as src/core/groups.ts. */
@@ -288,3 +289,17 @@ export const fmtDb = (db: number) => {
   const r = Math.round(db * 2) / 2; // fader steps are about half a dB
   return `${r > 0 ? "+" : r < 0 ? "−" : ""}${Math.abs(r)}`;
 };
+
+/**
+ * What LiveStage picks from (/sound/catalog): the scenes in running order with their cues and the LiveStage
+ * scenes each stands for. The revision changes whenever any of that does, so LiveStage knows to ask again.
+ */
+export function soundCatalog(show: SoundShow) {
+  const scenes = visibleScenes(show)
+    .filter((s) => !s.removed)
+    .map((s) => ({ id: s.id, code: s.code, name: s.name, aliases: s.aliases ?? [], cues: s.cues.map((q) => ({ id: q.id, label: q.label })) }));
+  // FNV-1a over the catalog's text: a positive int32, the same for the same catalog.
+  let h = 0x811c9dc5;
+  for (const ch of JSON.stringify(scenes)) h = Math.imul(h ^ ch.charCodeAt(0), 0x01000193);
+  return { revision: (h >>> 1) || 1, scenes };
+}

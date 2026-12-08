@@ -36,6 +36,148 @@
           }
         }
       }
+    },
+    "micchart": {
+      "access": {
+        "people": {
+          ".read": "auth != null && auth.token.email_verified == true && root.child('micchart/access/people').child(auth.token.email.toLowerCase().replace('.', ',')).child('admin').val() == true",
+          ".write": "auth != null && auth.token.email_verified == true && root.child('micchart/access/people').child(auth.token.email.toLowerCase().replace('.', ',')).child('admin').val() == true",
+          "$key": {
+            ".read": "auth != null && auth.token.email_verified == true && auth.token.email.toLowerCase().replace('.', ',') === $key",
+            ".validate": "newData.hasChildren(['at'])",
+            "admin": {
+              ".validate": "newData.isBoolean()"
+            },
+            "by": {
+              ".validate": "newData.isString() && newData.val().length <= 200"
+            },
+            "at": {
+              ".validate": "newData.isNumber()"
+            },
+            "$other": {
+              ".validate": false
+            }
+          }
+        },
+        "computers": {
+          ".read": "auth != null && auth.token.email_verified == true && root.child('micchart/access/people').child(auth.token.email.toLowerCase().replace('.', ',')).child('admin').val() == true",
+          ".write": "auth != null && auth.token.email_verified == true && root.child('micchart/access/people').child(auth.token.email.toLowerCase().replace('.', ',')).child('admin').val() == true",
+          "$uid": {
+            ".read": "auth != null && auth.uid === $uid",
+            ".validate": "newData.hasChildren(['name', 'at'])",
+            "name": {
+              ".validate": "newData.isString() && newData.val().length <= 60"
+            },
+            "by": {
+              ".validate": "newData.isString() && newData.val().length <= 200"
+            },
+            "at": {
+              ".validate": "newData.isNumber()"
+            },
+            "$other": {
+              ".validate": false
+            }
+          }
+        },
+        "requests": {
+          ".read": "auth != null && auth.token.email_verified == true && root.child('micchart/access/people').child(auth.token.email.toLowerCase().replace('.', ',')).child('admin').val() == true",
+          ".write": "auth != null && auth.token.email_verified == true && root.child('micchart/access/people').child(auth.token.email.toLowerCase().replace('.', ',')).child('admin').val() == true",
+          "$uid": {
+            ".write": "auth != null && auth.uid === $uid",
+            ".validate": "newData.hasChildren(['name', 'at'])",
+            "name": {
+              ".validate": "newData.isString() && newData.val().length <= 60"
+            },
+            "show": {
+              ".validate": "newData.isString() && newData.val().length <= 80"
+            },
+            "at": {
+              ".validate": "newData.isNumber()"
+            },
+            "$other": {
+              ".validate": false
+            }
+          }
+        },
+        "$other": {
+          ".validate": false
+        }
+      },
+      "shows": {
+        ".read": "(auth != null && auth.token.email_verified == true && root.child('micchart/access/people').child(auth.token.email.toLowerCase().replace('.', ',')).exists()) || (auth != null && root.child('micchart/access/computers').child(auth.uid).exists())",
+        "$showId": {
+          ".write": "(auth != null && auth.token.email_verified == true && root.child('micchart/access/people').child(auth.token.email.toLowerCase().replace('.', ',')).exists()) || (auth != null && root.child('micchart/access/computers').child(auth.uid).exists())",
+          "show": {
+            ".validate": "newData.hasChildren(['name', 'micCount', 'scenes'])"
+          },
+          "assign": {
+            "$sceneId": {
+              "$charId": {
+                ".validate": "newData.isNumber() && newData.val() >= 1 && newData.val() <= 64 && newData.val() % 1 === 0"
+              }
+            }
+          },
+          "pushed": {
+            ".validate": "newData.hasChildren(['at', 'by'])",
+            "at": {
+              ".validate": "newData.isNumber()"
+            },
+            "by": {
+              ".validate": "newData.isString() && newData.val().length <= 200"
+            },
+            "$other": {
+              ".validate": false
+            }
+          },
+          "pulled": {
+            ".validate": "newData.hasChildren(['at', 'by'])",
+            "at": {
+              ".validate": "newData.isNumber()"
+            },
+            "by": {
+              ".validate": "newData.isString() && newData.val().length <= 200"
+            },
+            "$other": {
+              ".validate": false
+            }
+          },
+          "edited": {
+            ".validate": "newData.hasChildren(['at', 'by'])",
+            "at": {
+              ".validate": "newData.isNumber()"
+            },
+            "by": {
+              ".validate": "newData.isString() && newData.val().length <= 200"
+            },
+            "$other": {
+              ".validate": false
+            }
+          },
+          "actors": {
+            "$charId": {
+              ".validate": "newData.isString() && newData.val().length <= 80"
+            }
+          },
+          "notes": {
+            "$sceneId": {
+              "$charId": {
+                ".validate": "newData.isString() && newData.val().length <= 500"
+              }
+            }
+          },
+          "acts": {
+            "$sceneId": {
+              ".validate": "newData.isString() && newData.val().length <= 120"
+            }
+          },
+          "$other": {
+            ".validate": false
+          }
+        }
+      },
+      "$other": {
+        ".validate": false
+      }
     }
   }
 }

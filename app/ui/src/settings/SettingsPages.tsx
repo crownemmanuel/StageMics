@@ -1,12 +1,15 @@
 // Settings screen pages: General (show, this computer, network control, Shader, app, log), Desk & mics
-// (connection, dry run switch, mic → desk input table) and Backstage (QR code, cloud sync).
+// (connection, dry run switch, mic → desk input table) and Backstage (QR code, cloud sync, mic chart).
 
 import { useEffect, useRef, useState } from "react";
 import { holderOf, micLive } from "../../../server/logic.ts";
 import { Card, EditText } from "../build/BuildMode.tsx";
 import { cmd, toast, useOp } from "../lib/store.ts";
 import { ask, Dot, Icon, cx, fmtTime } from "../lib/ui.tsx";
+import { inDesktopApp } from "../lib/updater.ts";
 import { BackstageQr } from "../show/BackstageDialog.tsx";
+import { DeskPeers, ShaderPair, ShowNetworkCard, ThisComputer } from "./ShowNetwork.tsx";
+import { openShaderStart } from "./ShaderRecord.tsx";
 
 // ---------------------------------------------------------------- desk
 
@@ -41,6 +44,7 @@ export function DeskPage() {
   return (
     <>
       <h1 className="text-[40px] leading-[1.1] font-black">Desk & mics</h1>
+      <ThisComputer ports={["http", "stagenet"]} />
       <Card title="Connection" right={<span className="inline-flex items-center gap-2 rounded-full bg-card px-3 py-1.5 text-[13px] font-black"><Dot color={color} size={9} />{dry ? "dry run" : rt.desk.status}</span>}>
         <div className="flex rounded-full bg-well p-1 self-start">
           {(["desk", "dry"] as const).map((m) => (
@@ -79,6 +83,7 @@ export function DeskPage() {
             </button>
           )}
           <DeskTest host={d.host} port={d.port} dry={dry} />
+          <DeskPeers host={d.host} port={d.port} />
         </div>
         {!dry && rt.desk.status === "connected" && (
           <span className="text-[15px] font-extrabold" style={{ color }}>
@@ -290,8 +295,188 @@ export function BackstagePage() {
             )}
           </div>
         </Card>
+        <MicChartCard />
       </div>
     </>
+  );
+}
+
+interface MicChartStatus {
+  mics: { mic: number; input: number; label: string }[];
+  ready: boolean;
+  project: string | null;
+  emulator: string | null;
+  url: string | null;
+  open: string | null;
+  computer: string;
+  signedIn: boolean;
+  pushedAt: number | null;
+  pulledAt: number | null;
+}
+interface PullPreview {
+  changes: string[];
+  actors: string[];
+  skipped: string[];
+  invalid: string[];
+  edited: { at: number; by: string } | null;
+  sig: string;
+}
+
+/**
+ * The mic chart: the hosted page where the team plans who wears which pack, scene by scene. Push sends the show,
+ * Pull brings the packs back (after showing what changes). Neither runs during a show (docs/APP.md, Mic chart).
+ */
+function MicChartCard() {
+  const settings = useOp((s) => s.settings)!;
+  const rt = useOp((s) => s.runtime)!;
+  const showId = useOp((s) => s.show?.showId);
+  const [st, setSt] = useState<MicChartStatus | null>(null);
+  const [busy, setBusy] = useState<"push" | "pull" | null>(null);
+  const [preview, setPreview] = useState<PullPreview | null>(null);
+  const mc = settings.micchart;
+  const c = settings.sync.cloud;
+  useEffect(() => {
+    void cmd<MicChartStatus>("micchart.status", {}, { quiet: true }).then(setSt).catch(() => setSt(null));
+  }, [mc.hostedUrl, mc.computerName, mc.pushed?.at, mc.pulled?.at, mc.uid, c.apiKey, c.projectId, c.databaseURL, c.emulatorHost, showId]);
+  const during = rt.activeSceneId ? "A scene is live: push and pull wait until it ends." : rt.rec.state === "recording" ? "Recording: push and pull wait until it stops." : null;
+  const off = !st?.ready || !!during || !!busy;
+  const when = (at: number | null) => (at ? new Date(at).toLocaleString([], { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }) : "never");
+
+  const push = async () => {
+    setBusy("push");
+    setPreview(null);
+    try {
+      const dry = await cmd<{ unpulledEdits: { at: number; by: string } | null; scenes: number; assigned: number }>("micchart.push", { dryRun: true }, { quiet: true });
+      let overwrite = false;
+      if (dry.unpulledEdits) {
+        overwrite = await ask(`The chart has changes by ${dry.unpulledEdits.by} (${when(dry.unpulledEdits.at)}) that StageMics has not pulled. Pushing replaces them with what StageMics has now. Pull first instead, unless you mean to throw them away.`, { ok: "Replace them" });
+        if (!overwrite) return;
+      }
+      const r = await cmd<{ scenes: number; assigned: number }>("micchart.push", { overwrite }, { quiet: true });
+      toast(`Pushed ${r.scenes} scenes and ${r.assigned} packs to the mic chart`);
+    } catch (e) {
+      toast(e instanceof Error ? e.message : String(e), true);
+    } finally {
+      setBusy(null);
+    }
+  };
+  const look = async () => {
+    setBusy("pull");
+    try {
+      const p = await cmd<PullPreview>("micchart.pull", { dryRun: true }, { quiet: true });
+      if (!p.changes.length && !p.actors.length) {
+        setPreview(null);
+        toast("StageMics already has the chart's packs");
+      } else setPreview(p);
+    } catch (e) {
+      toast(e instanceof Error ? e.message : String(e), true);
+    } finally {
+      setBusy(null);
+    }
+  };
+  const apply = async () => {
+    if (!preview) return;
+    const n = preview.changes.length;
+    const yes = await ask(`Pull the mic chart into StageMics? ${n} pack change${n === 1 ? "" : "s"} in scenes$${preview.actors.length ? `, ${preview.actors.length} actor name${preview.actors.length === 1 ? "" : "s"}` : ""}. Scenes that change need their backstage mic check again. Nothing is sent to the desk.`, { ok: "Pull", danger: false });
+    if (!yes) return;
+    setBusy("pull");
+    try {
+      await cmd("micchart.pull", { sig: preview.sig }, { quiet: true });
+      toast(`Pulled the mic chart: ${n} change${n === 1 ? "" : "s"}`);
+      setPreview(null);
+    } catch (e) {
+      toast(e instanceof Error ? e.message : String(e), true);
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  return (
+    <Card title="Mic chart" right={<span className="text-sm font-extrabold text-muted">{st?.project ? `${st.project}${st.emulator ? " · emulator" : ""}` : "no Firebase project"}</span>}>
+      <p className="text-sm font-extrabold text-muted">The hosted page where approved people plan which pack each character wears in each scene, and spot packs worn twice or handed over with no time. Push sends this show there; Pull brings the packs back. Neither runs during a show. Uses the Firebase project of the Cloud card.</p>
+      {st?.url ? (
+        <div className="flex flex-col gap-1.5">
+          <span className="text-[13px] font-extrabold text-muted">Page</span>
+          <span className="rounded-xl bg-well px-3 py-2 text-sm font-extrabold break-all text-soft select-all">{st.url}</span>
+          <a
+            href={st.open ?? st.url}
+            target="_blank"
+            rel="noreferrer"
+            onClick={(e) => {
+              if (!inDesktopApp) return;
+              e.preventDefault();
+              void cmd("micchart.open").catch((err: unknown) => toast(err instanceof Error ? err.message : String(err), true));
+            }}
+            className="self-start text-[15px] font-black text-lime"
+          >
+            Open the mic chart ↗
+          </a>
+        </div>
+      ) : (
+        <span className="text-sm font-extrabold text-amber">Paste the Firebase web config in the Cloud card first.</span>
+      )}
+      {st && st.mics.length > 0 && (
+        <details className="text-sm font-extrabold">
+          <summary className="cursor-pointer text-muted">The chart's “Mic N” is this show's mic N: {st.mics.filter((m) => m.mic <= 12).every((m) => /^dram/i.test(m.label.replace(/\s+/g, "")) && Number(/\d+/.exec(m.label)?.[0]) === m.mic) ? "Drama 1–12 match" : "check it matches the desk's Drama packs"}</summary>
+          <ul className="mt-1.5 grid grid-cols-2 gap-x-4 gap-y-0.5 text-soft">
+            {st.mics.map((m) => (
+              <li key={m.mic}>
+                Mic {m.mic} → {m.label}
+              </li>
+            ))}
+          </ul>
+          <span className="mt-1 block text-muted">Fix it in Settings → Desk & mics (desk names show once the desk has answered).</span>
+        </details>
+      )}
+      <div className="grid grid-cols-2 gap-2 text-sm font-extrabold">
+        <span className="text-muted">Last push</span>
+        <span>{when(st?.pushedAt ?? null)}</span>
+        <span className="text-muted">Last pull</span>
+        <span>{when(st?.pulledAt ?? null)}</span>
+      </div>
+      <div className="flex flex-wrap items-center gap-2.5">
+        <button type="button" disabled={off} onClick={() => void push()} className="rounded-[14px] bg-lime px-4 py-2.5 text-[15px] font-black text-ink disabled:opacity-40">
+          {busy === "push" ? "Pushing…" : "Push"}
+        </button>
+        <button type="button" disabled={off} onClick={() => void look()} className="rounded-[14px] bg-chip px-4 py-2.5 text-[15px] font-black disabled:opacity-40">
+          {busy === "pull" ? "Looking…" : "Pull…"}
+        </button>
+        {during && <span className="text-sm font-extrabold text-amber">{during}</span>}
+      </div>
+      {preview && (
+        <div className="flex flex-col gap-2 rounded-2xl border-2 border-line2 bg-well p-3">
+          <span className="text-[15px] font-black">
+            Pulling would change {preview.changes.length} pack{preview.changes.length === 1 ? "" : "s"}
+            {preview.edited ? <span className="text-muted"> · last edit {preview.edited.by}, {when(preview.edited.at)}</span> : null}
+          </span>
+          <ul className="scroll-thin flex max-h-[220px] flex-col gap-0.5 overflow-y-auto text-[13px] font-extrabold text-soft">
+            {preview.changes.map((t) => (
+              <li key={t}>{t}</li>
+            ))}
+            {preview.actors.map((t) => (
+              <li key={t} className="text-muted">
+                {t}
+              </li>
+            ))}
+            {[...preview.invalid, ...preview.skipped].map((t) => (
+              <li key={t} className="text-amber">
+                Left alone: {t}
+              </li>
+            ))}
+          </ul>
+          <div className="flex gap-2">
+            <button type="button" disabled={!!busy || !!during} onClick={() => void apply()} className="rounded-xl bg-lime px-3.5 py-2 text-sm font-black text-ink disabled:opacity-40">
+              Pull these changes
+            </button>
+            <button type="button" onClick={() => setPreview(null)} className="rounded-xl bg-chip px-3.5 py-2 text-sm font-black">
+              Cancel
+            </button>
+          </div>
+        </div>
+      )}
+      <Field label="This computer's name (what the admin approves)" value={mc.computerName} onCommit={(v) => void cmd("settings.micchart", { computerName: v })} placeholder={st?.computer ?? ""} />
+      <Field label="Hosted page (optional)" value={mc.hostedUrl} onCommit={(v) => void cmd("settings.micchart", { hostedUrl: v })} placeholder={c.projectId ? `https://${c.projectId}.web.app/micchart.html` : "https://<project>.web.app/micchart.html"} />
+    </Card>
   );
 }
 
@@ -338,6 +523,7 @@ export function GeneralPage({ onImport }: { onImport: () => void }) {
           </label>
           <span className="text-sm font-extrabold text-muted">Save levels on a scene in Show mode. When it goes live, each person's fader is set to their saved level plus tonight's trim (how far you moved them in their last scene). Later cues leave the faders alone; music channels are LiveStage's.</span>
         </Card>
+        <ShowNetworkCard />
         <NetworkCard />
         <ShaderCard />
         <Card title="App">
@@ -384,6 +570,7 @@ function NetworkCard() {
   const ls = rt.livestage;
   return (
     <Card title="Network control">
+      <ThisComputer ports={["osc", "http", "stagenet"]} />
       <span className="text-sm font-extrabold text-muted">LiveStage (or a lighting console, Companion, QLab…) can trigger scenes, cues and mics here with OSC messages over the network.</span>
       <label className="flex items-center gap-3 text-[15px] font-extrabold">
         <input type="checkbox" className="size-5 accent-[#B8F25C]" checked={net.oscEnabled} onChange={(e) => void cmd("settings.network", { oscEnabled: e.target.checked })} />
@@ -399,7 +586,7 @@ function NetworkCard() {
       </div>
       {osc.status === "listening" && (
         <div className="flex flex-col gap-1 rounded-2xl bg-well p-3">
-          <span className="text-[13px] font-black text-muted">Send to (in LiveStage: I/O → Sound app → host and port)</span>
+          <span className="text-[13px] font-black text-muted">In LiveStage: Settings → StageMics, pick this computer from the list (or type one of these)</span>
           {rt.lan.length ? (
             rt.lan.map((l) => (
               <span key={l.address} className="font-mono text-[15px] font-bold text-soft">
@@ -458,6 +645,8 @@ function ShaderCard() {
   return (
     <Card title="Shader video recorder" right={<span className="inline-flex items-center gap-2 text-[13px] font-black" style={{ color }}><Dot color={color} />{c.enabled ? sh.state : "off"}</span>}>
       <span className="text-sm font-extrabold text-muted">Every scene start and end (and every Mark) becomes a marker in Shader's camera recording, at the moment it happened. Markers wait on this computer until Shader has saved them.</span>
+      <ThisComputer ports={["http", "stagenet"]} />
+      <ShaderPair />
       <label className="flex items-center gap-3 text-[15px] font-extrabold">
         <input type="checkbox" className="size-5 accent-[#B8F25C]" checked={c.enabled} onChange={(e) => void cmd("settings.shader", { enabled: e.target.checked })} />
         Send scene markers to Shader
@@ -471,7 +660,7 @@ function ShaderCard() {
       <div className="flex flex-wrap items-center gap-3">
         <span className="text-[15px] font-extrabold">Pairing key</span>
         {showKey ? (
-          <EditText value={c.key} onCommit={(v) => { void cmd("settings.shader", { key: v }); setShowKey(false); }} className="field h-10 min-w-0 flex-1 px-2 font-mono text-sm" ariaLabel="Pairing key" placeholder="paste the key Shader shows" maxLength={500} />
+          <EditText value="" onCommit={(v) => { if (v.trim()) void cmd("settings.shader", { key: v }); setShowKey(false); }} className="field h-10 min-w-0 flex-1 px-2 font-mono text-sm" ariaLabel="Pairing key" placeholder="paste the key Shader shows" maxLength={500} />
         ) : (
           <button type="button" onClick={() => setShowKey(true)} className="rounded-[14px] bg-chip px-4 py-2 text-[14px] font-black">
             {c.key ? "Change the key" : "Paste the key"}
@@ -490,6 +679,11 @@ function ShaderCard() {
       )}
       {c.enabled && (
         <div className="flex flex-wrap gap-2">
+          {sh.state === "connected" && !sh.recording && sh.canRecord !== false && (
+            <button type="button" onClick={openShaderStart} title={sh.canRecord === null ? "Shader decides whether this StageMics may start recordings" : undefined} className="rounded-[14px] bg-coral px-4 py-2 text-[14px] font-black text-ink">
+              Start recording…
+            </button>
+          )}
           <button type="button" onClick={() => void cmd("shader.mark", { label: "Test from StageMics" }).then((r: any) => r && toast(r.queued ? "Test marker sent to Shader" : `Not sent: ${r.reason}`, !r.queued)).catch(() => {})} className="rounded-[14px] bg-chip px-4 py-2 text-[14px] font-black">
             Send a test marker
           </button>
