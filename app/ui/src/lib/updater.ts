@@ -76,7 +76,13 @@ export async function installUpdate(liveScene: string | null) {
     });
     set({ phase: "installing" });
     // The installer replaces the service's executable too: stop it first (this page keeps running).
-    await invoke("stop_for_update");
+    try {
+      await invoke("stop_for_update");
+    } catch (e) {
+      // Versions up to 0.2.1 were not allowed to call this (their permission list missed it): they cannot
+      // update themselves. Say how to get the new version instead of showing the raw error.
+      throw new Error(`This copy of StageMics cannot install updates by itself (${message(e)}). Download the installer from github.com/crownemmanuel/StageMics/releases and install it over this one: the show and settings are kept.`);
+    }
     await pending.install();
     await relaunch();
   } catch (e) {
