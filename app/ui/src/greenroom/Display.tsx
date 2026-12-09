@@ -254,7 +254,9 @@ export function GreenroomDisplay({ view, className }: { view: BackstageView; cla
   const portrait = box.h > box.w * 1.05;
   const u = Math.max(1, (portrait ? Math.min(box.w * 0.85, box.h * 0.5) : Math.min(box.h, (box.w * 9) / 16)) / 100);
   const chars = new Map(view.characters.map((c) => [c.id, c]));
-  const bg = g?.background ?? "#0B0D12";
+  // Full screen fills the screen itself, so it is always dark; the chosen (key) colour is for the layouts that
+  // leave part of the screen to it.
+  const bg = !g || g.layout === "full" ? PANEL : g.background;
   let body: ReactNode = null;
   if (g && box.w) {
     const showNext = g.showNext;

@@ -193,7 +193,7 @@ export interface CloudSettings {
 export interface GreenroomSettings {
   /** lower: a band along the bottom (now left, next right) · half: the bottom half · full: the whole screen. */
   layout: "lower" | "half" | "full";
-  /** Behind everything: a colour a video system can key out, or just a calm one. */
+  /** Behind the lower third and the side panel: the show's key green by default (#008000), so a video system can key it out. Full screen is always dark. */
   background: string;
   showNext: boolean;
   /** Who is in the next scene (off when the list is too long to be useful). */
@@ -202,7 +202,7 @@ export interface GreenroomSettings {
   showPhotos: boolean;
 }
 export const GREENROOM_LAYOUTS = ["lower", "half", "full"] as const;
-export const DEFAULT_GREENROOM: GreenroomSettings = { layout: "full", background: "#0B0D12", showNext: true, showNextCast: true, showMics: true, showPhotos: true };
+export const DEFAULT_GREENROOM: GreenroomSettings = { layout: "full", background: "#008000", showNext: true, showNextCast: true, showMics: true, showPhotos: true };
 
 /** The mic chart (docs/APP.md, "Mic chart"): pushed to and pulled from the Firebase project of `sync.cloud`. */
 export interface MicChartSettings {

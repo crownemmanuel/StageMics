@@ -355,7 +355,7 @@ try {
   bs.send(JSON.stringify({ t: "cmd", id: 3, cmd: "scene.confirm", args: { scene: "demo_7", by: "Sam" } }));
   ok("backstage confirm", await until(() => bsMsgs.some((m) => m.t === "backstage" && m.view.scenes.find((s: any) => s.id === "demo_7")?.checked?.by === "Sam")));
   // ---- green room TV (same feed): look set by the stage manager, scene now / next follow the show
-  ok("green room: the feed says how the TV looks", bsMsgs.some((m) => m.t === "backstage" && m.view.greenroom?.layout && m.view.greenroom.background));
+  ok("green room: the feed says how the TV looks (key green #008000 by default)", bsMsgs.some((m) => m.t === "backstage" && m.view.greenroom?.layout && m.view.greenroom.background === "#008000"));
   bs.send(JSON.stringify({ t: "cmd", id: 4, cmd: "greenroom.set", args: { layout: "lower", background: "#008000", showNextCast: false } }));
   ok("green room: the stage manager (backstage page) changes the look, all screens see it", await until(() => bsMsgs.some((m) => m.t === "backstage" && m.view.greenroom?.layout === "lower" && m.view.greenroom.background === "#008000" && m.view.greenroom.showNextCast === false)));
   const badGr = await api("greenroom.set", { layout: "sideways", background: "green; x" });

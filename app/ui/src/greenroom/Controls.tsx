@@ -61,6 +61,7 @@ export function GreenroomControls({ view, set, link, disabled }: { view: Backsta
       </fieldset>
       <fieldset className="flex flex-col gap-2" disabled={off}>
         <legend className="mb-2 text-[13px] font-extrabold tracking-[1.2px] text-muted uppercase">Background</legend>
+        {g.layout === "full" && <span className="text-[13px] font-extrabold text-muted">Full screen is always dark; this colour is behind Lower third and Half.</span>}
         <div className="flex flex-wrap items-center gap-2">
           {COLOURS.map((c) => (
             <button key={c.hex} type="button" onClick={() => send({ background: c.hex })} aria-pressed={g.background === c.hex} className={cx("flex min-h-11 items-center gap-2 rounded-full border-2 py-1.5 pr-3.5 pl-1.5 text-[14px] font-black", g.background === c.hex ? "border-lime text-text" : "border-line2 text-soft")}>
