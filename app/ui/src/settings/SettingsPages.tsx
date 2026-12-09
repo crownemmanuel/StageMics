@@ -1,8 +1,9 @@
 // Settings screen pages: General (show, this computer, network control, Shader, app, log), Desk & mics
 // (connection, dry run switch, mic → desk input table) and Backstage (QR code, cloud sync, mic chart).
 
-import { useEffect, useRef, useState } from "react";
-import { holderOf, micLive } from "../../../server/logic.ts";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { backstageView, holderOf, micLive } from "../../../server/logic.ts";
+import { GreenroomControls } from "../greenroom/Controls.tsx";
 import { Card, EditText } from "../build/BuildMode.tsx";
 import { cmd, toast, useOp } from "../lib/store.ts";
 import { ask, Dot, Icon, cx, fmtTime } from "../lib/ui.tsx";
@@ -296,6 +297,7 @@ export function BackstagePage() {
           </div>
         </Card>
         <MicChartCard />
+        <GreenroomCard />
       </div>
     </>
   );
@@ -322,6 +324,22 @@ interface PullPreview {
   sig: string;
 }
 
+/** The green room TV: its link and how it looks (the stage manager has the same panel on the mic chart page). */
+function GreenroomCard() {
+  const show = useOp((s) => s.show);
+  const rt = useOp((s) => s.runtime);
+  const settings = useOp((s) => s.settings)!;
+  const links = useOp((s) => s.links);
+  const view = useMemo(() => (show && rt ? backstageView(show, rt, settings.greenroom) : null), [show, rt, settings.greenroom]);
+  const link = links?.local ? links.local.replace(/\/backstage$/, "/greenroom") : null;
+  return (
+    <Card title="Green room display">
+      <p className="text-sm font-extrabold text-muted">For a TV in the green room: the scene on stage and the next one, with who is in them, updating live. Open the link in the TV's browser (double-click for full screen). The stage manager can change the look from the mic chart page on the show network.</p>
+      <GreenroomControls view={view} set={(patch) => cmd("greenroom.set", patch)} link={link} />
+    </Card>
+  );
+}
+
 /**
  * The mic chart: the hosted page where the team plans who wears which pack, scene by scene. Push sends the show,
  * Pull brings the packs back (after showing what changes). Neither runs during a show (docs/APP.md, Mic chart).
@@ -330,6 +348,9 @@ function MicChartCard() {
   const settings = useOp((s) => s.settings)!;
   const rt = useOp((s) => s.runtime)!;
   const showId = useOp((s) => s.show?.showId);
+  const links = useOp((s) => s.links);
+  // StageMics serves the page itself too (http.ts: /micchart), for people on the show network.
+  const lanChart = links?.local && links.ip !== "localhost" ? links.local.replace(/\/backstage$/, "/micchart") : null;
   const [st, setSt] = useState<MicChartStatus | null>(null);
   const [busy, setBusy] = useState<"push" | "pull" | null>(null);
   const [preview, setPreview] = useState<PullPreview | null>(null);
@@ -411,6 +432,12 @@ function MicChartCard() {
           >
             Open the mic chart ↗
           </a>
+          {lanChart && (
+            <>
+              <span className="mt-2 text-[13px] font-extrabold text-muted">On the show network (iPad, laptop): same chart, and the live scene shows in green</span>
+              <span className="rounded-xl bg-well px-3 py-2 text-sm font-extrabold break-all text-soft select-all">{lanChart}</span>
+            </>
+          )}
         </div>
       ) : (
         <span className="text-sm font-extrabold text-amber">Paste the Firebase web config in the Cloud card first.</span>

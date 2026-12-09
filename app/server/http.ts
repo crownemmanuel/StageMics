@@ -15,6 +15,7 @@ import { renderSVG } from "uqr";
 import { cloudJoinConfig, cloudReady } from "./cloud.ts";
 import { UserError, type Engine, type Source } from "./engine.ts";
 import { charById } from "./logic.ts";
+import { micChartLinks } from "./micchart.ts";
 import { SOUND_API_VERSION, SOUND_COMMANDS } from "./spec.ts";
 import { MCP_INSTRUCTIONS, mcpCallTool, mcpToolList } from "./mcpTools.ts";
 import { PHOTO_DIR, writeAtomic } from "./store.ts";
@@ -154,6 +155,21 @@ export function startHttp(engine: Engine, port: number, logBook: LogBook, log: (
       return sendFile(res, join(PHOTO_DIR, file), "public, max-age=31536000, immutable");
     }
     if (path === "/backstage" || path === "/backstage/" || path === "/backstage.html") return sendFile(res, join(DIST_DIR, "backstage.html"), "no-cache");
+    // The mic chart on the show network: http://<this computer>:1450/micchart on an iPad or laptop. The page
+    // asks for its Firebase web config where Firebase Hosting would answer it, so the same page works in both
+    // places; that config is the public web config (the database rules decide who may read or write).
+    if (path === "/micchart" || path === "/micchart/") return sendFile(res, join(DIST_DIR, "micchart.html"), "no-cache");
+    // The green room TV: same feed as the backstage phones, nothing to sign in to, nothing it can change.
+    if (path === "/greenroom" || path === "/greenroom/") return sendFile(res, join(DIST_DIR, "greenroom.html"), "no-cache");
+    if (path === "/__/firebase/init.json") {
+      const l = micChartLinks(engine.settings.sync.cloud, engine.settings.micchart.hostedUrl, engine.show.showId, "");
+      if (!l) return notFound(res);
+      const cfg = { ...l.config, show: engine.show.showId };
+      // An emulator on this computer is "127.0.0.1" only to this computer; an iPad reaches it by our address.
+      const host = (req.headers.host ?? "").replace(/:\d+$/, "");
+      if (cfg.emu && host) cfg.emu = cfg.emu.replace(/^(127\.0\.0\.1|localhost)(?=:)/, host);
+      return json(res, 200, cfg);
+    }
     if (path === "/" || path === "/index.html") {
       if (!operatorOk(req)) {
         res.writeHead(302, { Location: "/backstage" });
@@ -359,7 +375,8 @@ export function startHttp(engine: Engine, port: number, logBook: LogBook, log: (
     }
     const opMsg = JSON.stringify(op);
     let bsMsg: string | null = null;
-    if ((what.show || what.runtime) && backstageChanged(what.show)) {
+    // Settings matter to the phones' view only through the green room look; lastBackstage drops repeats.
+    if ((what.show || what.runtime || what.settings) && backstageChanged(what.show || what.settings)) {
       const view = JSON.stringify(engine.backstage());
       if (view !== lastBackstage) {
         lastBackstage = view;

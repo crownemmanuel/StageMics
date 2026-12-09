@@ -230,7 +230,7 @@ export function SideList({ name, label, dflt = 290, className, children }: { nam
   };
   return (
     <div className="relative flex shrink-0" style={{ width }}>
-      <aside aria-label={label} className={cx("scroll-thin flex max-h-[calc(100vh-86px)] w-full flex-col gap-1.5 overflow-y-auto border-r border-line px-3.5 py-5", className)}>
+      <aside aria-label={label} className={cx("scroll-thin flex max-h-[calc(100vh-86px)] max-h-[calc(100dvh-86px)] w-full touch-pan-y flex-col gap-1.5 overflow-y-auto overscroll-contain border-r border-line px-3.5 py-5 [-webkit-overflow-scrolling:touch]", className)}>
         {children}
       </aside>
       <div
@@ -248,9 +248,11 @@ export function SideList({ name, label, dflt = 290, className, children }: { nam
           if (e.key === "ArrowLeft") keep(width - 20);
           if (e.key === "ArrowRight") keep(width + 20);
         }}
-        className="group absolute top-0 -right-1.5 z-10 flex h-full w-3 cursor-col-resize touch-none justify-center outline-none"
+        className="group absolute top-0 -right-1.5 z-10 flex h-full w-3 cursor-col-resize touch-none items-center justify-center outline-none pointer-coarse:-right-4 pointer-coarse:w-8"
       >
         <span className="h-full w-[3px] rounded-full bg-transparent transition-colors group-hover:bg-line2 group-focus-visible:bg-lime group-active:bg-lime" />
+        {/* On a touch screen there is no hover, so show a grip that is easy to find and hold. */}
+        <span aria-hidden className="absolute hidden h-14 w-2 rounded-full bg-line2 group-active:bg-lime pointer-coarse:block" />
       </div>
     </div>
   );

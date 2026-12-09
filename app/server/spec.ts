@@ -63,6 +63,7 @@ export const SOUND_COMMANDS = {
   "mics.detect": { description: "Read input names 1–128 from the desk and map mics by names like Drama3 / Dram12." },
   "settings.desk": { description: "{host?, port?, baseChannel?, mode?: desk | dry}" },
   "settings.sync": { description: "{mode?: local | cloud, lanIp?, cloud?: {apiKey, projectId, databaseURL, emulatorHost, hostedUrl}, newJoinKey?: true}" },
+  "greenroom.set": { backstage: true, description: "How the green room TV (/greenroom) looks; the stage manager can set it from the mic chart page too. Only the fields given change. {layout?: \"lower\" (band along the bottom: scene now left, next right) | \"half\" (bottom half) | \"full\" (whole screen), background?: \"#RRGGBB\", showNext?, showNextCast?: who is in the next scene, showMics?, showPhotos?}" },
   "settings.micchart": { description: "The mic chart page and this computer's name there. {hostedUrl?: '' = https://<project>.web.app/micchart.html, computerName?}" },
   "micchart.status": { readOnly: true, description: "The mic chart: is the Firebase project set (Settings → Backstage → Cloud), the page's address and the link that opens it on this show, this computer's name, last push and pull. Never reaches the database." },
   "micchart.open": { description: "Open the mic chart page on this show in this computer's web browser." },

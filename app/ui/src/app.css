@@ -110,3 +110,21 @@ select.field {
   size: A4 landscape;
   margin: 10mm;
 }
+
+/* The green room TV's slow scrolling for a cast too long to fit (greenroom/Display.tsx). */
+@keyframes gr-x {
+  to {
+    transform: translateX(calc(-1 * var(--gr-dist)));
+  }
+}
+@keyframes gr-y {
+  to {
+    transform: translateY(calc(-1 * var(--gr-dist)));
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  [style*="gr-x"],
+  [style*="gr-y"] {
+    animation-duration: 0s !important;
+  }
+}

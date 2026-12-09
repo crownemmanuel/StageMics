@@ -30,7 +30,7 @@ export function SettingsMode() {
   };
   return (
     <div className="flex min-h-0 flex-1 flex-wrap">
-      <aside aria-label="Settings pages" className="scroll-thin flex max-h-[calc(100vh-86px)] max-w-[300px] flex-[1_1_260px] flex-col gap-1.5 overflow-y-auto border-r border-line px-3.5 py-5">
+      <aside aria-label="Settings pages" className="scroll-thin flex max-h-[calc(100vh-86px)] max-h-[calc(100dvh-86px)] max-w-[300px] touch-pan-y overscroll-contain flex-[1_1_260px] flex-col gap-1.5 overflow-y-auto border-r border-line px-3.5 py-5">
         <div className="px-2.5 pb-2 text-[13px] font-extrabold tracking-[1.5px] text-muted">SETTINGS</div>
         {PAGES.map((p) => (
           <button key={p.kind} type="button" onClick={() => open(p.kind)} aria-current={page === p.kind ? "page" : undefined} className={cx("flex items-center gap-3 rounded-[14px] p-3 text-left text-[15px] font-extrabold", page === p.kind ? "bg-sel text-text" : "text-soft")}>

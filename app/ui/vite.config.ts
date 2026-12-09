@@ -24,6 +24,6 @@ export default defineConfig({
     outDir: path.resolve(here, "../dist"),
     emptyOutDir: true,
     target: "es2022",
-    rollupOptions: { input: { index: path.resolve(here, "index.html"), backstage: path.resolve(here, "backstage.html"), micchart: path.resolve(here, "micchart.html") } },
+    rollupOptions: { input: { index: path.resolve(here, "index.html"), backstage: path.resolve(here, "backstage.html"), micchart: path.resolve(here, "micchart.html"), greenroom: path.resolve(here, "greenroom.html") } },
   },
 });

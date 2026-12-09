@@ -189,6 +189,21 @@ export interface CloudSettings {
   uid: string;
 }
 
+/** The green room TV (docs/APP.md, "Green room display"): what it shows and how. Set by the operator or the stage manager. */
+export interface GreenroomSettings {
+  /** lower: a band along the bottom (now left, next right) · half: the bottom half · full: the whole screen. */
+  layout: "lower" | "half" | "full";
+  /** Behind everything: a colour a video system can key out, or just a calm one. */
+  background: string;
+  showNext: boolean;
+  /** Who is in the next scene (off when the list is too long to be useful). */
+  showNextCast: boolean;
+  showMics: boolean;
+  showPhotos: boolean;
+}
+export const GREENROOM_LAYOUTS = ["lower", "half", "full"] as const;
+export const DEFAULT_GREENROOM: GreenroomSettings = { layout: "full", background: "#0B0D12", showNext: true, showNextCast: true, showMics: true, showPhotos: true };
+
 /** The mic chart (docs/APP.md, "Mic chart"): pushed to and pulled from the Firebase project of `sync.cloud`. */
 export interface MicChartSettings {
   /** The hosted chart page; "" = https://<project>.web.app/micchart.html. */
@@ -223,6 +238,7 @@ export interface Settings {
   /** Set the cast's faders to their saved levels (plus tonight's trims) when a scene goes live. */
   recallLevels: boolean;
   micchart: MicChartSettings;
+  greenroom: GreenroomSettings;
 }
 
 export interface ShaderSettings {
@@ -479,10 +495,19 @@ export interface BackstageView {
   signal: Record<string, boolean> | null;
   /** `mics`: every cast member's mic in that scene (defaults filled in). */
   scenes: { id: string; code: string; name: string; cast: string[]; mics: Record<string, number>; micsAt: number; checked: SceneCheck | null }[];
-  characters: { id: string; name: string; gender: Gender; palette: number; photo: string | null; thumb: string | null; defaultMic: number | null }[];
+  characters: { id: string; name: string; gender: Gender; palette: number; photo: string | null; thumb: string | null; defaultMic: number | null; actor?: string }[];
   micCount: number;
   activeSceneId: string | null;
   nextSceneId: string | null;
+  /** For the green room TV: the scene on stage and the one after it in the running order (any scene, cast or not), and how to show them. Only from StageMics itself (not the cloud mirror). */
+  greenroom?: GreenroomSettings & { now: GreenroomScene | null; next: GreenroomScene | null };
+}
+export interface GreenroomScene {
+  id: string;
+  code: string;
+  name: string;
+  /** Cast in order, with the mic each wears there (null = none). */
+  cast: { id: string; mic: number | null }[];
 }
 
 // ---------------------------------------------------------------- helpers
@@ -572,6 +597,7 @@ export function defaultSettings(): Settings {
     shader: { enabled: false, host: "127.0.0.1", port: 9202, key: "", peerId: "", can: null },
     recallLevels: true,
     micchart: { hostedUrl: "", computerName: "", refreshToken: "", uid: "", pushed: null, pulled: null },
+    greenroom: { ...DEFAULT_GREENROOM },
   };
 }
 
@@ -806,5 +832,21 @@ export function migrateSettings(raw: unknown): Settings {
       };
       return { hostedUrl: str(m.hostedUrl).trim().slice(0, 500), computerName: str(m.computerName).trim().slice(0, 60), refreshToken: str(m.refreshToken), uid: str(m.uid), pushed: stamp(m.pushed), pulled: stamp(m.pulled) };
     })(),
+    greenroom: readGreenroom(r.greenroom),
+  };
+}
+
+/** Green room settings from a settings file or a command: anything missing or odd falls back to the default. */
+export function readGreenroom(v: unknown, base: GreenroomSettings = DEFAULT_GREENROOM): GreenroomSettings {
+  const o = v && typeof v === "object" ? (v as Record<string, unknown>) : {};
+  const flag = (k: keyof GreenroomSettings) => (typeof o[k] === "boolean" ? (o[k] as boolean) : (base[k] as boolean));
+  const bg = typeof o.background === "string" && /^#[0-9a-fA-F]{6}$/.test(o.background.trim()) ? o.background.trim().toUpperCase() : base.background;
+  return {
+    layout: (GREENROOM_LAYOUTS as readonly string[]).includes(o.layout as string) ? (o.layout as GreenroomSettings["layout"]) : base.layout,
+    background: bg,
+    showNext: flag("showNext"),
+    showNextCast: flag("showNextCast"),
+    showMics: flag("showMics"),
+    showPhotos: flag("showPhotos"),
   };
 }

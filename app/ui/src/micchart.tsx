@@ -9,12 +9,14 @@ import "./app.css";
 import { initializeApp, type FirebaseApp } from "firebase/app";
 import { GoogleAuthProvider, connectAuthEmulator, getAuth, onAuthStateChanged, signInWithCredential, signInWithPopup, signOut, type Auth, type User } from "firebase/auth";
 import { connectDatabaseEmulator, getDatabase, onValue, ref, remove, serverTimestamp, set, update, type Database } from "firebase/database";
-import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Fragment, createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { actorOf, chartIssues, emailKey, keyEmail, packMoves, packOf, packTimeline, planImport, readChartConfig, sheetRows, speaking, wearers, type ChartData, type ChartIssue, type ChartPageConfig, type ChartScene, type ChartStamp, type PackMove, type SheetRow } from "../../server/micchart.ts";
 import { readXlsxSheet, xlsxSheetNames } from "../../server/xlsx.ts";
-import { emulatorPorts } from "../../server/model.ts";
+import { AVATAR_PALETTE, emulatorPorts, type BackstageView } from "../../server/model.ts";
 import { AskDialog, Avatar, Icon, ask, cx } from "./lib/ui.tsx";
+import { servedByStage, stageCmd, useStageLive, type StageLive } from "./lib/stageFeed.ts";
+import { GreenroomControls } from "./greenroom/Controls.tsx";
 
 // ---------------------------------------------------------------- setup
 
@@ -47,6 +49,9 @@ interface Fb {
   cfg: ChartPageConfig;
 }
 
+/** The show the StageMics that served this page has open, when it did. */
+let servedShow: string | null = null;
+
 async function loadConfig(): Promise<ChartPageConfig | null> {
   const c = hash().get("c");
   if (c) {
@@ -59,8 +64,11 @@ async function loadConfig(): Promise<ChartPageConfig | null> {
   try {
     const r = await fetch("/__/firebase/init.json");
     if (r.ok) {
-      const j = (await r.json()) as Partial<ChartPageConfig>;
-      if (j.apiKey && j.projectId) return { apiKey: j.apiKey, projectId: j.projectId, databaseURL: j.databaseURL || `https://${j.projectId}-default-rtdb.firebaseio.com`, authDomain: j.authDomain || `${j.projectId}.firebaseapp.com` };
+      // Firebase Hosting answers this, and so does StageMics for the page on the show network (with the
+      // show it has open, and its emulator when it uses one).
+      const j = (await r.json()) as Partial<ChartPageConfig> & { show?: string };
+      if (j.show) servedShow = j.show;
+      if (j.apiKey && j.projectId) return { apiKey: j.apiKey, projectId: j.projectId, databaseURL: j.databaseURL || `https://${j.projectId}-default-rtdb.firebaseio.com`, authDomain: j.authDomain || `${j.projectId}.firebaseapp.com`, ...(j.emu ? { emu: j.emu } : {}) };
     }
   } catch {
     /* not on Firebase Hosting */
@@ -98,20 +106,106 @@ function useValue<T>(db: Database | null, path: string | null): T | null | undef
 
 const when = (at: number | undefined | null) => (at ? new Date(at).toLocaleString([], { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }) : "");
 
+// ---------------------------------------------------------------- live scene (page served by StageMics)
+
+/** The chart as StageMics has it now (who wears which mic per scene), for the view-only page. */
+function chartFromStage(v: BackstageView): ChartData {
+  const characters: ChartData["show"]["characters"] = {};
+  for (const c of v.characters) characters[c.id] = { name: c.name, gender: c.gender, palette: c.palette, thumb: c.thumb ?? "", actor: "" };
+  const assign: ChartData["assign"] = {};
+  for (const s of v.scenes) assign[s.id] = Object.fromEntries(Object.entries(s.mics).filter(([, n]) => n > 0));
+  return {
+    show: { name: v.showName, micCount: v.micCount, scenes: v.scenes.map((s) => ({ id: s.id, code: s.code, name: s.name, cast: s.cast.filter((id) => characters[id]) })), characters },
+    assign,
+  };
+}
+
+/** True where nothing may be changed: the page opened on the show network without signing in. */
+const ViewOnly = createContext(false);
+const noEdit: Edit = { pack: () => {}, packs: () => {}, note: () => {}, actor: () => {}, act: () => {} };
+
+/**
+ * The page on the show network, no sign-in: the scene list and the grid as StageMics has them right now,
+ * with the live scene in green. Nothing can be changed here; "Sign in to edit" opens the full chart.
+ */
+function StageView({ onSignIn, canSignIn }: { onSignIn: () => void; canSignIn: boolean }) {
+  const live = useStageLive();
+  const data = useMemo(() => (live ? chartFromStage(live.view) : null), [live]);
+  type ViewTab = "scene" | "grid" | "greenroom";
+  const [tab, setTab] = useState<ViewTab>(() => {
+    const t = local.get("micchart.viewTab");
+    return t === "grid" || t === "greenroom" ? t : "scene";
+  });
+  const go = (t: ViewTab) => {
+    setTab(t);
+    local.set("micchart.viewTab", t);
+  };
+  return (
+    <ViewOnly.Provider value={true}>
+      <div className="flex min-h-dvh flex-col">
+        <header className="no-print flex flex-wrap items-center gap-x-5 gap-y-3 border-b border-line px-6 py-4">
+          <Logo small />
+          {data && <span className="text-[17px] font-black text-soft">{data.show.name}</span>}
+          <nav className="flex flex-wrap gap-1.5" aria-label="Views">
+            {(["scene", "grid", "greenroom"] as const).map((t) => (
+              <button key={t} type="button" onClick={() => go(t)} aria-current={tab === t ? "page" : undefined} className={cx("min-h-11 rounded-full px-5 py-2 text-[15px] font-black", tab === t ? "bg-sel text-text" : "text-muted")}>
+                {t === "greenroom" ? "Green room" : TAB_LABEL[t]}
+              </button>
+            ))}
+          </nav>
+          <span className="flex-1" />
+          <span className="text-[13px] font-extrabold text-muted">{live ? "Live from StageMics · view only" : "Connecting to StageMics…"}</span>
+          {canSignIn && (
+            <button type="button" onClick={onSignIn} className="min-h-11 rounded-full bg-chip px-4 py-2 text-[14px] font-black text-soft">
+              Sign in to edit
+            </button>
+          )}
+        </header>
+        {!data ? (
+          <Empty>Connecting to StageMics…</Empty>
+        ) : tab === "greenroom" ? (
+          <main className="mx-auto flex w-full max-w-[760px] flex-col gap-4 px-5 pt-5 pb-10">
+            <h1 className="text-[24px] font-black">Green room display</h1>
+            <p className="text-sm font-extrabold text-muted">What the green room TV shows. Changes appear on it straight away.</p>
+            <GreenroomControls view={live?.view ?? null} set={(patch) => stageCmd("greenroom.set", patch)} link={`${location.origin}/greenroom`} />
+          </main>
+        ) : tab === "grid" ? <GridView data={data} edit={noEdit} live={live} /> : <SceneView data={data} edit={noEdit} live={live} />}
+      </div>
+    </ViewOnly.Provider>
+  );
+}
+
 // ---------------------------------------------------------------- shell
 
 function Root() {
   const [fb, setFb] = useState<Fb | null>(null);
   const [cfgMissing, setCfgMissing] = useState(false);
   const [user, setUser] = useState<User | null | undefined>(undefined);
+  // On the show network the page opens view-only (no sign-in) unless this device chose to edit.
+  const [stage, setStage] = useState<boolean | undefined>(undefined);
+  const [editing, setEditing] = useState(() => local.get("micchart.mode") === "edit" || !!hash().get("c"));
+  const edit = (on: boolean) => {
+    setEditing(on);
+    local.set("micchart.mode", on ? "edit" : "view");
+  };
   useEffect(() => {
+    void servedByStage().then(setStage);
     void loadConfig().then((cfg) => {
       if (!cfg) return setCfgMissing(true);
       const f = connect(cfg);
       setFb(f);
-      onAuthStateChanged(f.auth, (u) => setUser(u));
+      onAuthStateChanged(f.auth, (u) => {
+        setUser(u);
+        // A saved sign-in whose account is gone or revoked would leave the page waiting
+        // forever for the database; drop it and show the sign-in screen again.
+        u?.getIdToken().catch((e: { code?: string }) => {
+          if (e?.code !== "auth/network-request-failed") void signOut(f.auth);
+        });
+      });
     });
   }, []);
+  if (stage === undefined) return <Centered><p className="font-extrabold text-muted">Loading…</p></Centered>;
+  if (stage && (!editing || cfgMissing)) return <StageView canSignIn={!cfgMissing} onSignIn={() => edit(true)} />;
   if (cfgMissing)
     return (
       <Centered>
@@ -120,8 +214,16 @@ function Root() {
       </Centered>
     );
   if (!fb || user === undefined) return <Centered><p className="font-extrabold text-muted">Loading…</p></Centered>;
-  if (!user) return <SignIn fb={fb} />;
-  return <Gate fb={fb} user={user} />;
+  return (
+    <>
+      {stage && (
+        <button type="button" onClick={() => edit(false)} className="no-print fixed right-4 bottom-4 z-50 min-h-11 rounded-full border border-line2 bg-card px-4 py-2 text-[14px] font-black text-soft shadow-lg">
+          View only (live)
+        </button>
+      )}
+      {!user ? <SignIn fb={fb} /> : <Gate fb={fb} user={user} />}
+    </>
+  );
 }
 
 function Centered({ children }: { children: ReactNode }) {
@@ -235,7 +337,7 @@ interface Edit {
 
 function Chart({ fb, user, admin }: { fb: Fb; user: User; admin: boolean }) {
   const shows = useValue<Record<string, ChartData>>(fb.db, "micchart/shows");
-  const [showId, setShowId] = useState<string | null>(() => hash().get("show") || local.get(SHOW_KEY));
+  const [showId, setShowId] = useState<string | null>(() => hash().get("show") || servedShow || local.get(SHOW_KEY));
   // The grid is where the chart opens.
   const [tab, setTab] = useState<Tab>("grid");
   const [importing, setImporting] = useState(false);
@@ -249,6 +351,7 @@ function Chart({ fb, user, admin }: { fb: Fb; user: User; admin: boolean }) {
   };
   const go = (t: Tab) => setTab(t);
   const by = user.email ?? "someone";
+  const live = useStageLive();
   const write = (patch: Record<string, unknown>) => void update(ref(fb.db, `micchart/shows/${id}`), patch).catch((e: unknown) => alert(e instanceof Error ? e.message : String(e)));
   const edited = () => ({ edited: { at: serverTimestamp(), by } });
   const edit: Edit = {
@@ -303,7 +406,7 @@ function Chart({ fb, user, admin }: { fb: Fb; user: User; admin: boolean }) {
       ) : !data ? (
         <Empty>{list.length ? "Choose a show above." : "Nothing here yet: in StageMics, Settings → Backstage → Mic chart → Push."}</Empty>
       ) : tab === "grid" ? (
-        <GridView data={data} edit={edit} />
+        <GridView data={data} edit={edit} live={live} />
       ) : tab === "packs" ? (
         <PacksView data={data} />
       ) : tab === "print" ? (
@@ -311,7 +414,7 @@ function Chart({ fb, user, admin }: { fb: Fb; user: User; admin: boolean }) {
       ) : tab === "sheet" ? (
         <SheetView data={data} edit={edit} />
       ) : (
-        <SceneView data={data} edit={edit} />
+        <SceneView data={data} edit={edit} live={live} />
       )}
       {importing && data && id && <ImportDialog data={data} onClose={() => setImporting(false)} onImport={(patch) => update(ref(fb.db, `micchart/shows/${id}`), patch)} by={by} />}
       <AskDialog />
@@ -352,11 +455,13 @@ function SyncLine({ data }: { data: ChartData }) {
 
 /** A line of text saved when you leave it (or press Enter); follows the database while you are not typing in it. */
 function EditLine({ value, onSave, placeholder, label, className }: { value: string; onSave: (v: string) => void; placeholder?: string; label: string; className?: string }) {
+  const viewOnly = useContext(ViewOnly);
   const [v, setV] = useState(value);
   const [focus, setFocus] = useState(false);
   useEffect(() => {
     if (!focus) setV(value);
   }, [value, focus]);
+  if (viewOnly) return value.trim() ? <span aria-label={label} className={cx("min-w-0 px-1.5 py-1 font-extrabold", className)}>{value}</span> : null;
   return (
     <input
       aria-label={label}
@@ -382,6 +487,7 @@ function EditLine({ value, onSave, placeholder, label, className }: { value: str
 
 /** Pick a mic (pack) for someone: a plain label over the native list, which says who else has each mic. */
 function MicPicker({ data, sc, ch, edit, big }: { data: ChartData; sc: ChartScene; ch: string; edit: Edit; big?: boolean }) {
+  const viewOnly = useContext(ViewOnly);
   const p = packOf(data.assign, sc.id, ch);
   const idx = data.show.scenes.findIndex((s) => s.id === sc.id);
   const prev = idx > 0 ? data.show.scenes[idx - 1] : null;
@@ -398,10 +504,10 @@ function MicPicker({ data, sc, ch, edit, big }: { data: ChartData; sc: ChartScen
       ) : (
         <>
           {p ? `Mic ${p}` : "No mic"}
-          <Icon name="down" size={14} />
+          {!viewOnly && <Icon name="down" size={14} />}
         </>
       )}
-      <select aria-label={`Mic for ${charName(data, ch)} in ${sc.name}`} value={p ?? ""} onChange={(e) => edit.pack(sc.id, ch, e.target.value ? Number(e.target.value) : null)} className="absolute inset-0 cursor-pointer opacity-0">
+      {!viewOnly && <select aria-label={`Mic for ${charName(data, ch)} in ${sc.name}`} value={p ?? ""} onChange={(e) => edit.pack(sc.id, ch, e.target.value ? Number(e.target.value) : null)} className="absolute inset-0 cursor-pointer opacity-0">
         <option value="">No mic</option>
         {Array.from({ length: data.show.micCount }, (_, i) => i + 1).map((n) => {
           const other = (here.get(n) ?? []).filter((x) => x !== ch);
@@ -414,7 +520,7 @@ function MicPicker({ data, sc, ch, edit, big }: { data: ChartData; sc: ChartScen
             </option>
           );
         })}
-      </select>
+      </select>}
     </span>
   );
 }
@@ -475,7 +581,7 @@ function issueScenes(issues: ChartIssue[]) {
 
 // ---------------------------------------------------------------- scene view (like the operator screen)
 
-function SceneView({ data, edit }: { data: ChartData; edit: Edit }) {
+function SceneView({ data, edit, live }: { data: ChartData; edit: Edit; live: StageLive | null }) {
   const issues = useMemo(() => chartIssues(data), [data]);
   const marks = useMemo(() => issueScenes(issues), [issues]);
   const scenes = data.show.scenes;
@@ -486,26 +592,66 @@ function SceneView({ data, edit }: { data: ChartData; edit: Edit }) {
     setSel(id);
     local.set("micchart.scene", id);
   };
+  // Follow the show: when StageMics makes another scene live, show that one (any scene can still be opened).
+  const activeId = live?.active ?? null;
+  useEffect(() => {
+    if (activeId && scenes.some((s) => s.id === activeId)) choose(activeId);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeId]);
+  const listRef = useRef<HTMLElement>(null);
+  useEffect(() => {
+    if (activeId) listRef.current?.querySelector(`[data-scene="${CSS.escape(activeId)}"]`)?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+  }, [activeId]);
   if (!sc) return <Empty>No scenes.</Empty>;
   const dot = (id: string) => {
     const k = marks.get(id);
     return k?.has("same") || k?.has("nopack") ? "#FF6B5E" : k?.has("next") ? "#FFB547" : null;
   };
   return (
-    <main className="flex min-h-0 flex-1 flex-wrap">
-      <aside aria-label="Scenes" className="scroll-thin flex max-h-[calc(100dvh-80px)] w-full flex-col gap-0.5 overflow-y-auto border-line px-3 py-4 md:w-[290px] md:border-r">
-        {scenes.map((s) => (
-          <Fragment key={s.id}>
-            {data.acts?.[s.id] && <div className="px-3 pt-3 pb-1 text-[12px] font-extrabold tracking-[1.2px] text-muted uppercase">{data.acts[s.id]}</div>}
-            <button type="button" onClick={() => choose(s.id)} aria-current={s.id === sc.id ? "true" : undefined} className={cx("flex items-center gap-2.5 rounded-xl px-3 py-2 text-left", s.id === sc.id ? "bg-sel" : "hover:bg-card")}>
-              <span className="w-7 shrink-0 text-[13px] font-black text-muted">{s.code}</span>
-              <span className="min-w-0 flex-1 truncate text-[14px] font-extrabold">{s.name}</span>
-              {dot(s.id) && <span className="size-2.5 shrink-0 rounded-full" style={{ background: dot(s.id)! }} />}
-            </button>
-          </Fragment>
-        ))}
+    <main className="flex min-h-0 flex-1 flex-col md:flex-row">
+      <aside ref={listRef} aria-label="Scenes" className="scroll-thin flex w-full touch-pan-y flex-col gap-1.5 overflow-y-auto overscroll-contain border-line px-3.5 py-5 max-h-[40dvh] md:max-h-[calc(100dvh-80px)] md:w-[320px] md:flex-none md:border-r">
+        <div className="px-2.5 pb-2 text-[13px] font-extrabold tracking-[1.5px] text-muted">SCENES</div>
+        {scenes.map((s) => {
+          const isSel = s.id === sc.id;
+          const isLive = s.id === live?.active;
+          const cast = speaking(s)
+            .map((id) => data.show.characters[id])
+            .filter(Boolean);
+          return (
+            <Fragment key={s.id}>
+              {data.acts?.[s.id] && <div className="px-3 pt-3 pb-1 text-[12px] font-extrabold tracking-[1.2px] text-muted uppercase">{data.acts[s.id]}</div>}
+              <button
+                type="button"
+                data-scene={s.id}
+                onClick={() => choose(s.id)}
+                aria-current={isSel ? "true" : undefined}
+                className={cx(
+                  "flex min-h-16 w-full touch-manipulation items-center gap-3 rounded-2xl border-2 px-3 py-3 text-left transition-[background-color,transform] duration-100 select-none [-webkit-tap-highlight-color:transparent] active:scale-[0.985]",
+                  isLive ? "border-lime bg-[#1E2A16]" : isSel ? "border-[#3A4256] bg-[#1C2130]" : "border-transparent hover:bg-[#12151D] active:bg-[#161A24]",
+                )}
+              >
+                <span className={cx("inline-flex h-10 min-w-11 flex-none items-center justify-center rounded-xl px-2 text-[15px] font-black", isLive ? "bg-lime text-ink" : "bg-chip")}>{s.code}</span>
+                <span className="flex min-w-0 flex-1 flex-col gap-[5px]">
+                  <span className={cx("truncate text-base font-extrabold", isLive && "text-lime")}>{s.name}</span>
+                  <span className="flex items-center gap-1">
+                    {cast.slice(0, 5).map((c, k) => (
+                      <span key={k} className="inline-flex size-6 items-center justify-center rounded-full text-[11px] font-black text-white" style={{ background: AVATAR_PALETTE[c.palette % AVATAR_PALETTE.length].bg }}>
+                        {c.name[0]}
+                      </span>
+                    ))}
+                    {cast.length > 5 && <span className="ml-[3px] text-xs font-black text-muted">+{cast.length - 5}</span>}
+                    {!cast.length && <span className="text-xs font-extrabold text-ghost">no cast</span>}
+                  </span>
+                </span>
+                {isLive && <span className="rounded-full bg-lime px-2.5 py-1 text-xs font-black text-ink">LIVE</span>}
+                {s.id === live?.next && <span className="rounded-full bg-[#10303A] px-2.5 py-1 text-xs font-black text-[#8FE3F5]">NEXT</span>}
+                {dot(s.id) && <span className="size-3 shrink-0 rounded-full" title="Mic clash or a handover with no time" style={{ background: dot(s.id)! }} />}
+              </button>
+            </Fragment>
+          );
+        })}
       </aside>
-      <section className="flex min-w-0 flex-[999_1_480px] flex-col gap-4 px-6 pt-5 pb-10">
+      <section className="flex min-w-0 flex-1 flex-col gap-4 px-5 md:max-h-[calc(100dvh-80px)] md:overflow-y-auto md:px-6 pt-5 pb-10">
         <SyncLine data={data} />
         <IssueCounts issues={issues} />
         <div className="flex flex-wrap items-center gap-3">
@@ -696,7 +842,8 @@ function charColors(d: ChartData) {
 
 type GridMenu = { x: number; y: number; sceneId: string; pack: number; charId?: string };
 
-function GridView({ data, edit }: { data: ChartData; edit: Edit }) {
+function GridView({ data, edit, live }: { data: ChartData; edit: Edit; live: StageLive | null }) {
+  const viewOnly = useContext(ViewOnly);
   const issues = useMemo(() => chartIssues(data), [data]);
   const hue = useMemo(() => charColors(data), [data]);
   const [photos, setPhotos] = useState(() => local.get("micchart.gridPhotos") === "1");
@@ -793,9 +940,13 @@ function GridView({ data, edit }: { data: ChartData; edit: Edit }) {
           Show photos
         </label>
       </div>
+      {viewOnly ? (
+        <p className="text-[13px] font-extrabold text-muted">Who wears which mic in each scene, as StageMics has it now. Red ring: two people on one mic; amber (***): the mic changes hands with the very next scene.</p>
+      ) : (
       <p className="text-[13px] font-extrabold text-muted">
         Click a square to put someone from that scene's cast on that mic. Drag a name to another mic (whoever had it takes theirs), or click a name to change or take off their mic. Each character keeps one colour; red ring: two people on one mic; amber (***): the mic changes hands with the very next scene.
       </p>
+      )}
       {hint && <p className="rounded-xl bg-amber-bg px-3 py-2 text-[13px] font-extrabold text-amber-text">{hint}</p>}
       <div className="scroll-thin min-h-0 flex-1 overflow-auto rounded-[20px] border border-line bg-card" onScroll={() => setMenu(null)}>
         <table className="border-separate border-spacing-0 text-[13px]">
@@ -803,8 +954,12 @@ function GridView({ data, edit }: { data: ChartData; edit: Edit }) {
             <tr>
               <th className="sticky top-0 left-0 z-30 bg-card px-3 py-2 text-left font-black text-muted">Mic</th>
               {scenes.map((s) => (
-                <th key={s.id} title={s.name} className="sticky top-0 z-20 min-w-[120px] border-l border-line bg-card px-2 py-2 text-left align-bottom">
-                  <span className="block text-[15px] font-black whitespace-nowrap">{shortName(s)}</span>
+                <th key={s.id} title={s.name} className={cx("sticky top-0 z-20 min-w-[120px] border-l px-2 py-2 text-left align-bottom", live?.active === s.id ? "border-lime bg-[#22301A] shadow-[inset_0_-3px_0_#B8F25C]" : "border-line bg-card")}>
+                  <span className="flex items-center gap-1.5 text-[15px] font-black whitespace-nowrap">
+                    {shortName(s)}
+                    {live?.active === s.id && <span className="rounded-full bg-lime px-2 py-0.5 text-[10px] font-black text-ink">LIVE</span>}
+                    {live?.next === s.id && <span className="rounded-full bg-[#10303A] px-2 py-0.5 text-[10px] font-black text-[#8FE3F5]">NEXT</span>}
+                  </span>
                   <span className="block max-w-[140px] truncate text-[11px] font-extrabold text-muted">{s.name.split(" · ").slice(1).join(" · ") || " "}</span>
                 </th>
               ))}
@@ -829,9 +984,9 @@ function GridView({ data, edit }: { data: ChartData; edit: Edit }) {
                   return (
                     <td
                       key={s.id}
-                      onClick={(e) => (s.cast.length ? open(e, { sceneId: s.id, pack: p }) : say(`Nobody is in ${s.name}'s cast.`))}
+                      onClick={viewOnly ? undefined : (e) => (s.cast.length ? open(e, { sceneId: s.id, pack: p }) : say(`Nobody is in ${s.name}'s cast.`))}
                       data-cell={k}
-                      className={cx("group h-[44px] cursor-pointer border-t border-l border-line p-1 align-top hover:bg-raise", target && drag.moved && (canDrop(s.id) ? "bg-lime-card outline-2 -outline-offset-2 outline-lime" : "bg-coral-bg"))}
+                      className={cx("group h-[44px] border-t border-l border-line p-1 align-top", !viewOnly && "cursor-pointer hover:bg-raise", target && drag.moved && (canDrop(s.id) ? "bg-lime-card outline-2 -outline-offset-2 outline-lime" : "bg-coral-bg"))}
                     >
                       <div className="flex flex-col gap-1">
                         {w.map((c) => {
@@ -842,7 +997,7 @@ function GridView({ data, edit }: { data: ChartData; edit: Edit }) {
                               type="button"
                               key={c}
                               onPointerDown={(e) => {
-                                if (e.button !== 0) return;
+                                if (viewOnly || e.button !== 0) return;
                                 e.preventDefault();
                                 e.stopPropagation();
                                 setMenu(null);
@@ -850,13 +1005,13 @@ function GridView({ data, edit }: { data: ChartData; edit: Edit }) {
                               }}
                               onClick={(e) => e.stopPropagation()}
                               onKeyDown={(e) => {
-                                if (e.key !== "Enter" && e.key !== " ") return;
+                                if (viewOnly || (e.key !== "Enter" && e.key !== " ")) return;
                                 e.preventDefault();
                                 const r = (e.target as HTMLElement).getBoundingClientRect();
                                 open({ clientX: r.left, clientY: r.bottom, stopPropagation: () => e.stopPropagation() }, { sceneId: s.id, pack: p, charId: c });
                               }}
                               title={`${charName(data, c)}${actorOf(data, c) ? ` · ${actorOf(data, c)}` : ""} · ${s.name}`}
-                              className={cx("flex cursor-grab touch-none items-center gap-1.5 rounded-lg px-1.5 py-1 text-left font-extrabold leading-tight select-none active:cursor-grabbing", drag?.moved && drag.charId === c && drag.sceneId === s.id && "opacity-40")}
+                              className={cx("flex items-center gap-1.5 rounded-lg px-1.5 py-1 text-left font-extrabold leading-tight select-none", !viewOnly && "cursor-grab touch-none active:cursor-grabbing", drag?.moved && drag.charId === c && drag.sceneId === s.id && "opacity-40")}
                               style={{ background: `hsl(${h} 55% 22%)`, color: `hsl(${h} 90% 86%)`, borderLeft: `4px solid hsl(${h} 75% 60%)`, boxShadow: ring ? `inset 0 0 0 2px ${ring}` : undefined }}
                             >
                               {photos && ch && <Avatar c={ch} size={26} photoBase={null} />}
@@ -867,7 +1022,7 @@ function GridView({ data, edit }: { data: ChartData; edit: Edit }) {
                             </button>
                           );
                         })}
-                        {!w.length && s.cast.length > 0 && <span className="hidden py-1 text-center text-[15px] font-black text-ghost group-hover:block">+</span>}
+                        {!viewOnly && !w.length && s.cast.length > 0 && <span className="hidden py-1 text-center text-[15px] font-black text-ghost group-hover:block">+</span>}
                       </div>
                     </td>
                   );

@@ -22,7 +22,7 @@ import {
   assignMic, backstageView, castWithMics, charById, charFader, cueTargets, fmtDb, trimFrom, detectMicsFromNames, effectiveMic, effectiveMics, micLive, micSig, nextSceneFor, sceneCheckState, presetById, presetChannels, resolvePreset, resolveScene, resolveWho, sceneById, sendDb, visibleScenes,
 } from "./logic.ts";
 import {
-  AVATAR_PALETTE, FX_AMOUNTS, chKey, clampLevelDb, micInput, migrateShow, sendKey, uid,
+  AVATAR_PALETTE, FX_AMOUNTS, chKey, clampLevelDb, micInput, migrateShow, readGreenroom, sendKey, uid,
   type Cue, type CueTrigger, type DeskStatus, type EffectPreset, type FxAmount, type FxChoice, type MeterFrame, type Runtime, type Settings, type SoundScene, type SoundShow,
 } from "./model.ts";
 import { describeChange, micChartLinks, planPull } from "./micchart.ts";
@@ -754,6 +754,12 @@ export class Engine {
         if (a.computerName !== undefined) mc.computerName = s(a, "computerName", false).trim().slice(0, 60);
         this.dirty.settings = true;
         return { ok: true };
+      }
+      case "greenroom.set": {
+        // From the operator screen or the stage manager's page (backstage role): only how the TV looks.
+        this.settings.greenroom = readGreenroom(a, this.settings.greenroom);
+        this.dirty.settings = true;
+        return this.settings.greenroom;
       }
       case "micchart.status":
         return this.micChartStatus();
@@ -1752,7 +1758,7 @@ export class Engine {
   }
 
   backstage() {
-    return backstageView(this.show, this.rt);
+    return backstageView(this.show, this.rt, this.settings.greenroom);
   }
 
   pendingMics(): Record<string, boolean> {

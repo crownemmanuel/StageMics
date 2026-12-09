@@ -40,6 +40,11 @@ Out of the box it talks to the **Allen & Heath dLive**. Using a different desk? 
 
 - A web page where the producer and team sign in with Google and choose which body pack each speaking character wears in each scene, with the actor's name and a note per entry. Open a scene to see each person's mic and where it comes from and goes to ("Mic 5 · collect from James (Scene 6)"), or the whole chart as the familiar spreadsheet. It flags a pack worn by two people in one scene, and a pack that has to go from one actor to another between two scenes back to back (the operator's "***"). Import the existing spreadsheet's actors and notes, and print the sheet for backstage.
 - StageMics pushes the show to it and pulls the packs back when you press Pull (it shows what changes first). It never touches the chart during a show. Set-up: [docs/APP.md](docs/APP.md#mic-chart).
+- On the show network it also opens with no sign-in, view only, straight from StageMics (scan the QR code's *Mic chart* side): scenes and the grid with the live scene in green.
+
+**Green room display**
+
+- A page for the green room TV (`http://<this computer>:1450/greenroom`): the scene on stage and the next one, with everyone in them, their photos and mic numbers, updating live as the show moves. Three layouts (a lower-third band, a panel down the right side, or full screen), any background colour (a green or blue to key out: nothing on the picture itself is green), and switches for the next scene, who is in it, mics and photos. Fits any screen, landscape or portrait. The operator sets it in Settings → Backstage; the stage manager can change it from the mic chart page. [docs/APP.md](docs/APP.md#green-room-display).
 
 **Driven by LiveStage** (optional)
 

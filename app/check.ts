@@ -354,6 +354,19 @@ try {
   ok("backstage cannot run panic", await until(() => bsMsgs.some((m) => m.t === "res" && m.id === 2 && !m.ok)));
   bs.send(JSON.stringify({ t: "cmd", id: 3, cmd: "scene.confirm", args: { scene: "demo_7", by: "Sam" } }));
   ok("backstage confirm", await until(() => bsMsgs.some((m) => m.t === "backstage" && m.view.scenes.find((s: any) => s.id === "demo_7")?.checked?.by === "Sam")));
+  // ---- green room TV (same feed): look set by the stage manager, scene now / next follow the show
+  ok("green room: the feed says how the TV looks", bsMsgs.some((m) => m.t === "backstage" && m.view.greenroom?.layout && m.view.greenroom.background));
+  bs.send(JSON.stringify({ t: "cmd", id: 4, cmd: "greenroom.set", args: { layout: "lower", background: "#008000", showNextCast: false } }));
+  ok("green room: the stage manager (backstage page) changes the look, all screens see it", await until(() => bsMsgs.some((m) => m.t === "backstage" && m.view.greenroom?.layout === "lower" && m.view.greenroom.background === "#008000" && m.view.greenroom.showNextCast === false)));
+  const badGr = await api("greenroom.set", { layout: "sideways", background: "green; x" });
+  ok("green room: odd values are ignored (layout and colour stay)", badGr.ok && badGr.result.layout === "lower" && badGr.result.background === "#008000", JSON.stringify(badGr.result));
+  await api("scene.activate", { scene: "demo_7" });
+  ok("green room: on stage now = the live scene, next = the one after it", await until(() => bsMsgs.some((m) => m.t === "backstage" && m.view.greenroom?.now?.id === "demo_7" && m.view.greenroom.next && m.view.greenroom.next.id !== "demo_7" && m.view.greenroom.now.cast.length > 0)));
+  await api("scene.end");
+  ok("green room: between scenes nothing is on stage", await until(() => bsMsgs.some((m) => m.t === "backstage" && m.view.greenroom?.now === null && m.view.greenroom.next)));
+  await api("greenroom.set", { layout: "full", background: "#0B0D12", showNextCast: true });
+  const grPage = await fetch(`http://127.0.0.1:${HTTP}/greenroom`);
+  ok("green room page is served on the show network", grPage.ok && (await grPage.text()).includes("greenroom"));
   bs.close();
   const bsOp = new WebSocket(`ws://127.0.0.1:${HTTP}/ws?role=operator`);
   ok("operator WebSocket from this computer is allowed", await new Promise((r) => { bsOp.once("open", () => r(true)); bsOp.once("error", () => r(false)); }));

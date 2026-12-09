@@ -24,7 +24,7 @@ export function ShowMode({ drawer, setDrawer }: { drawer: boolean; setDrawer: (v
   return (
     <div className="relative flex min-h-0 flex-1 flex-wrap">
       <SceneList show={show} rt={rt} selected={scene?.id ?? null} />
-      <main className="flex min-w-0 flex-[999_1_560px] flex-col gap-5 px-7 pt-[22px] pb-7">
+      <main className="flex min-w-0 flex-[999_1_420px] flex-col gap-5 px-5 pt-[22px] pb-7 lg:px-7">
         {deskDown && (
           <div className="flex items-center gap-3 rounded-[18px] bg-coral-bg px-[18px] py-3 text-[17px] font-black text-coral-text">
             <Icon name="warn" />
@@ -61,15 +61,16 @@ function SceneList({ show, rt, selected }: { show: SoundShow; rt: Runtime; selec
       <div className="px-2.5 pb-2 text-[13px] font-extrabold tracking-[1.5px] text-muted">SCENES</div>
       {scenes.map((s) => {
         const sel = s.id === selected;
+        const live = s.id === rt.activeSceneId;
         const cast = castWithMics(show, s);
         return (
-          <button key={s.id} type="button" onClick={() => void cmd("scene.select", { scene: s.id })} className="flex w-full items-center gap-3 rounded-2xl border-2 px-3 py-2.5 text-left" style={{ borderColor: sel ? "#3A4256" : "transparent", background: sel ? "#1C2130" : "transparent" }}>
-            <span className="inline-flex h-[34px] min-w-11 items-center justify-center rounded-[10px] bg-chip px-2 text-sm font-black">{s.code}</span>
+          <button key={s.id} type="button" onClick={() => void cmd("scene.select", { scene: s.id })} className={cx("flex min-h-16 w-full touch-manipulation items-center gap-3 rounded-2xl border-2 px-3 py-3 text-left transition-[background-color,transform] duration-100 select-none [-webkit-tap-highlight-color:transparent] active:scale-[0.985]", live ? "border-lime bg-[#1E2A16]" : sel ? "border-[#3A4256] bg-[#1C2130]" : "border-transparent active:bg-[#161A24] hover:bg-[#12151D]")}>
+            <span className={cx("inline-flex h-10 min-w-11 flex-none items-center justify-center rounded-xl px-2 text-[15px] font-black", live ? "bg-lime text-ink" : "bg-chip")}>{s.code}</span>
             <span className="flex min-w-0 flex-1 flex-col gap-[5px]">
-              <span className="truncate text-[15px] font-extrabold">{s.name}</span>
-              <span className="flex items-center gap-[3px]">
+              <span className={cx("truncate text-base font-extrabold", live && "text-lime")}>{s.name}</span>
+              <span className="flex items-center gap-1">
                 {cast.slice(0, 5).map(({ char }) => (
-                  <span key={char.id} className="inline-flex size-5 items-center justify-center rounded-full text-[10px] font-black text-white" style={{ background: AVATAR_PALETTE[char.palette % 12].bg }}>
+                  <span key={char.id} className="inline-flex size-6 items-center justify-center rounded-full text-[11px] font-black text-white" style={{ background: AVATAR_PALETTE[char.palette % 12].bg }}>
                     {char.name[0]}
                   </span>
                 ))}
@@ -77,7 +78,7 @@ function SceneList({ show, rt, selected }: { show: SoundShow; rt: Runtime; selec
                 {!cast.length && <span className="text-xs font-extrabold text-ghost">no cast</span>}
               </span>
             </span>
-            {s.id === rt.activeSceneId && <span className="rounded-full bg-lime px-2.5 py-1 text-xs font-black text-ink">LIVE</span>}
+            {live && <span className="rounded-full bg-lime px-2.5 py-1 text-xs font-black text-ink">LIVE</span>}
             {s.id === nextId && <span className="rounded-full bg-[#10303A] px-2.5 py-1 text-xs font-black text-[#8FE3F5]">NEXT</span>}
             {cast.length > 0 && <CheckBadge state={sceneCheckState(show, s)} />}
           </button>

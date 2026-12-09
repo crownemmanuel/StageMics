@@ -2,7 +2,7 @@
 // No Node or DOM APIs; erasable TypeScript only.
 
 import { levelToDb, type DliveChannel } from "../../shared/dlive.ts";
-import { FX_AMOUNT_DB, TRIM_MAX_DB, TRIM_MIN_DB, chKey, micInput, type BackstageView, type Character, type EffectPreset, type FxAmount, type FxChoice, type Runtime, type SceneCheck, type SoundScene, type SoundShow } from "./model.ts";
+import { FX_AMOUNT_DB, TRIM_MAX_DB, TRIM_MIN_DB, chKey, micInput, type BackstageView, type Character, type EffectPreset, type FxAmount, type FxChoice, type GreenroomScene, type GreenroomSettings, DEFAULT_GREENROOM, type Runtime, type SceneCheck, type SoundScene, type SoundShow } from "./model.ts";
 
 export const charById = (show: SoundShow, id: string) => show.characters.find((c) => c.id === id) ?? null;
 export const sceneById = (show: SoundShow, id: string | null | undefined) => (id ? show.scenes.find((s) => s.id === id) ?? null : null);
@@ -205,17 +205,28 @@ export function nextSceneFor(show: SoundShow, rt: Runtime | null): string | null
 }
 
 /** The slice of the show the backstage page needs. */
-export function backstageView(show: SoundShow, rt: Runtime | null): BackstageView {
+/** The scene on stage now and the one after it in the running order, for the green room TV. */
+export function greenroomScenes(show: SoundShow, rt: Runtime | null): { now: GreenroomScene | null; next: GreenroomScene | null } {
+  const order = visibleScenes(show).filter((s) => !s.removed);
+  const card = (s: SoundScene | undefined): GreenroomScene | null => (s ? { id: s.id, code: s.code, name: s.name, cast: s.cast.map((id) => ({ id, mic: effectiveMic(show, s, id) })) } : null);
+  const i = rt?.activeSceneId ? order.findIndex((s) => s.id === rt.activeSceneId) : -1;
+  if (i >= 0) return { now: card(order[i]), next: card(order[i + 1]) };
+  const n = nextSceneFor(show, rt);
+  return { now: null, next: card(order.find((s) => s.id === n) ?? order[0]) };
+}
+
+export function backstageView(show: SoundShow, rt: Runtime | null, greenroom: GreenroomSettings = DEFAULT_GREENROOM): BackstageView {
   return {
     showName: show.name,
     signal: rt?.signal ?? null,
     scenes: visibleScenes(show)
       .filter((s) => !s.removed && s.cast.length)
       .map((s) => ({ id: s.id, code: s.code, name: s.name, cast: s.cast, mics: effectiveMics(show, s), micsAt: s.micsAt, checked: s.checked })),
-    characters: show.characters.map((c) => ({ id: c.id, name: c.name, gender: c.gender, palette: c.palette, photo: c.photo, thumb: c.thumb, defaultMic: c.defaultMic })),
+    characters: show.characters.map((c) => ({ id: c.id, name: c.name, gender: c.gender, palette: c.palette, photo: c.photo, thumb: c.thumb, defaultMic: c.defaultMic, actor: c.actor || undefined })),
     micCount: show.mics.length,
     activeSceneId: rt?.activeSceneId ?? null,
     nextSceneId: nextSceneFor(show, rt),
+    greenroom: { ...greenroom, ...greenroomScenes(show, rt) },
   };
 }
 
