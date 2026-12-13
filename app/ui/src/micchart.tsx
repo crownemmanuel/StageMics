@@ -126,7 +126,8 @@ const noEdit: Edit = { pack: () => {}, packs: () => {}, note: () => {}, actor: (
 
 /**
  * The page on the show network, no sign-in: the scene list and the grid as StageMics has them right now,
- * with the live scene in green. Nothing can be changed here; "Sign in to edit" opens the full chart.
+ * with the live scene in green. Edit moves people between mics in a scene or takes them out of it, through
+ * StageMics (what the backstage page may do); "Sign in to edit" opens the full chart (packs, notes, actors).
  */
 function StageView({ onSignIn, canSignIn }: { onSignIn: () => void; canSignIn: boolean }) {
   const live = useStageLive();
@@ -139,6 +140,12 @@ function StageView({ onSignIn, canSignIn }: { onSignIn: () => void; canSignIn: b
   const go = (t: ViewTab) => {
     setTab(t);
     local.set("micchart.viewTab", t);
+  };
+  // Edit: drag people between mics in a scene, or out of it (StageMics checks what the page may change).
+  const [board, setBoard] = useState(false);
+  const toggleBoard = () => {
+    if (!board && tab !== "scene") go("scene");
+    setBoard(!board);
   };
   return (
     <ViewOnly.Provider value={true}>
@@ -154,7 +161,13 @@ function StageView({ onSignIn, canSignIn }: { onSignIn: () => void; canSignIn: b
             ))}
           </nav>
           <span className="flex-1" />
-          <span className="text-[13px] font-extrabold text-muted">{live ? "Live from StageMics · view only" : "Connecting to StageMics…"}</span>
+          <span className="text-[13px] font-extrabold text-muted">{!live ? "Connecting to StageMics…" : board ? "Live from StageMics · editing mics" : "Live from StageMics · view only"}</span>
+          {data && tab !== "greenroom" && (
+            <button type="button" onClick={toggleBoard} aria-pressed={board} className={cx("inline-flex min-h-11 items-center gap-2 rounded-full px-4 py-2 text-[14px] font-black", board ? "bg-lime text-ink" : "bg-chip text-soft")}>
+              <Icon name={board ? "check" : "edit"} size={16} stroke={2.6} />
+              {board ? "Done" : "Edit"}
+            </button>
+          )}
           {canSignIn && (
             <button type="button" onClick={onSignIn} className="min-h-11 rounded-full bg-chip px-4 py-2 text-[14px] font-black text-soft">
               Sign in to edit
@@ -169,7 +182,8 @@ function StageView({ onSignIn, canSignIn }: { onSignIn: () => void; canSignIn: b
             <p className="text-sm font-extrabold text-muted">What the green room TV shows. Changes appear on it straight away.</p>
             <GreenroomControls view={live?.view ?? null} set={(patch) => stageCmd("greenroom.set", patch)} link={`${location.origin}/greenroom`} />
           </main>
-        ) : tab === "grid" ? <GridView data={data} edit={noEdit} live={live} /> : <SceneView data={data} edit={noEdit} live={live} />}
+        ) : tab === "grid" ? <GridView data={data} edit={noEdit} live={live} /> : <SceneView data={data} edit={noEdit} live={live} board={board} />}
+        {board && <AskDialog />}
       </div>
     </ViewOnly.Provider>
   );
@@ -581,7 +595,7 @@ function issueScenes(issues: ChartIssue[]) {
 
 // ---------------------------------------------------------------- scene view (like the operator screen)
 
-function SceneView({ data, edit, live }: { data: ChartData; edit: Edit; live: StageLive | null }) {
+function SceneView({ data, edit, live, board }: { data: ChartData; edit: Edit; live: StageLive | null; board?: boolean }) {
   const issues = useMemo(() => chartIssues(data), [data]);
   const marks = useMemo(() => issueScenes(issues), [issues]);
   const scenes = data.show.scenes;
@@ -669,6 +683,9 @@ function SceneView({ data, edit, live }: { data: ChartData; edit: Edit; live: St
           </button>
         </div>
         {!sc.cast.length && <Empty>Nobody in this scene's cast.</Empty>}
+        {board ? (
+          <MicBoard key={sc.id} data={data} sc={sc} isLive={sc.id === live?.active} />
+        ) : (
         <div className="grid items-start gap-3.5" style={{ gridTemplateColumns: "repeat(auto-fill, minmax(min(100%, 340px), 1fr))" }}>
           {sc.cast.map((ch) => {
             const c = data.show.characters[ch];
@@ -696,8 +713,169 @@ function SceneView({ data, edit, live }: { data: ChartData; edit: Edit; live: St
             );
           })}
         </div>
+        )}
       </section>
     </main>
+  );
+}
+
+// ---------------------------------------------------------------- edit mode on the show network: the mic board
+
+/**
+ * One scene's mics as slots (the page served by StageMics, Edit). Drag someone onto another mic (whoever is on
+ * it gets theirs: a swap), or onto "Take out of the scene". A tap picks someone up and a tap on a mic puts them
+ * there, for when dragging is awkward. StageMics does the change (assign / scene.leave) and the feed shows it.
+ */
+function MicBoard({ data, sc, isLive }: { data: ChartData; sc: ChartScene; isLive: boolean }) {
+  const mics = data.assign[sc.id] ?? {};
+  const byMic = new Map<number, string[]>();
+  for (const ch of sc.cast) {
+    const n = mics[ch];
+    if (n) byMic.set(n, [...(byMic.get(n) ?? []), ch]);
+  }
+  const noMic = sc.cast.filter((ch) => !mics[ch]);
+  const [held, setHeld] = useState<string | null>(null);
+  const [drag, setDrag] = useState<{ ch: string; x: number; y: number; over: string | null } | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  const start = useRef<{ ch: string; x: number; y: number; id: number } | null>(null);
+
+  const run = async (cmd: string, args: Record<string, unknown>) => {
+    setBusy(true);
+    setErr(null);
+    try {
+      await stageCmd(cmd, args);
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  const moveTo = (ch: string, n: number) => {
+    setHeld(null);
+    if (mics[ch] !== n) void run("assign", { scene: sc.id, character: ch, mic: n });
+  };
+  const takeOut = async (ch: string) => {
+    setHeld(null);
+    if (!(await ask(`Take ${charName(data, ch)} out of ${sc.code} ${sc.name}? They come off its cues too. Add them back from Build on the operator screen.`, { ok: "Take out of scene" }))) return;
+    void run("scene.leave", { scene: sc.id, character: ch });
+  };
+  const drop = (ch: string, target: string | null) => {
+    if (!target) return;
+    if (target === "out") void takeOut(ch);
+    else moveTo(ch, Number(target));
+  };
+  const targetAt = (x: number, y: number) => (document.elementFromPoint(x, y)?.closest("[data-drop]") as HTMLElement | null)?.dataset.drop ?? null;
+
+  const chip = (ch: string) => {
+    const c = data.show.characters[ch];
+    const isHeld = held === ch;
+    return (
+      <span
+        key={ch}
+        role="button"
+        tabIndex={0}
+        aria-pressed={isHeld}
+        aria-label={`${charName(data, ch)}: ${isHeld ? "picked up, tap a mic" : "drag to another mic, or tap to pick up"}`}
+        onKeyDown={(e) => (e.key === "Enter" || e.key === " ") && (e.preventDefault(), setHeld(isHeld ? null : ch))}
+        onPointerDown={(e) => {
+          if ((e.target as HTMLElement).closest("[data-x]")) return;
+          start.current = { ch, x: e.clientX, y: e.clientY, id: e.pointerId };
+          e.currentTarget.setPointerCapture(e.pointerId);
+        }}
+        onPointerMove={(e) => {
+          const st = start.current;
+          if (!st || st.id !== e.pointerId) return;
+          if (!drag && Math.hypot(e.clientX - st.x, e.clientY - st.y) < 8) return;
+          setDrag({ ch, x: e.clientX, y: e.clientY, over: targetAt(e.clientX, e.clientY) });
+        }}
+        onPointerUp={(e) => {
+          const st = start.current;
+          start.current = null;
+          if (!st || st.id !== e.pointerId) return;
+          if (drag) {
+            setDrag(null);
+            drop(ch, targetAt(e.clientX, e.clientY));
+          } else setHeld(isHeld ? null : ch);
+        }}
+        onPointerCancel={() => {
+          start.current = null;
+          setDrag(null);
+        }}
+        className={cx(
+          "flex min-h-14 w-full cursor-grab touch-none items-center gap-2.5 rounded-2xl border-2 bg-card py-1.5 pr-1.5 pl-1.5 select-none [-webkit-tap-highlight-color:transparent]",
+          isHeld ? "border-lime" : "border-line2",
+          drag?.ch === ch && "opacity-40",
+        )}
+      >
+        {c && <Avatar c={c} size={40} photoBase={null} />}
+        <span className="min-w-0 flex-1 text-[15px] leading-tight font-black [overflow-wrap:anywhere]">{c?.name ?? ch}</span>
+        <button type="button" data-x aria-label={`Take ${charName(data, ch)} out of this scene`} onClick={() => void takeOut(ch)} className="inline-flex size-9 flex-none items-center justify-center rounded-full text-ghost hover:bg-chip hover:text-coral-text">
+          <Icon name="close" size={16} />
+        </button>
+      </span>
+    );
+  };
+
+  const slots = Array.from({ length: data.show.micCount }, (_, k) => k + 1);
+  const over = drag?.over ?? null;
+  return (
+    <div className="flex flex-col gap-3.5">
+      <p className="text-[14px] font-extrabold text-muted">
+        Drag someone onto another mic (whoever is on it gets theirs), or tap them and then tap a mic.{isLive ? " This scene is live: mic changes reach the desk straight away." : ""}
+      </p>
+      {err && <p role="alert" className="rounded-2xl bg-coral-bg px-4 py-3 text-[14px] font-black text-coral-text">{err}</p>}
+      <div className={cx("grid gap-2.5", busy && "opacity-70")} style={{ gridTemplateColumns: "repeat(auto-fill, minmax(min(100%, 220px), 1fr))" }}>
+        {slots.map((n) => {
+          const who = byMic.get(n) ?? [];
+          const hot = over === String(n);
+          return (
+            <div
+              key={n}
+              data-drop={n}
+              onClick={(e) => held && !(e.target as HTMLElement).closest("[role=button]") && moveTo(held, n)}
+              className={cx(
+                "flex min-h-[92px] flex-col gap-1.5 rounded-[20px] border-2 p-2",
+                hot ? "border-lime bg-[#1E2A16]" : who.length > 1 ? "border-coral/60 bg-well" : held ? "border-dashed border-[#3A4256] bg-well" : "border-line bg-well",
+                held && "cursor-pointer",
+              )}
+            >
+              <span className="flex items-center gap-2 px-1 text-[12px] font-black tracking-[1px] text-muted">
+                <span className="inline-flex h-6 min-w-8 items-center justify-center rounded-md px-1 text-[13px] font-black text-ink" style={{ background: packColor(n) }}>{n}</span>
+                {data.show.micLabels?.[n - 1] || `MIC ${n}`}
+                {who.length > 1 && <span className="text-coral-text">· two people</span>}
+              </span>
+              {who.map(chip)}
+              {!who.length && <span className="px-1 py-2 text-[13px] font-extrabold text-ghost">{held ? `Put ${charName(data, held)} here` : "free"}</span>}
+            </div>
+          );
+        })}
+      </div>
+      {noMic.length > 0 && (
+        <div className="flex flex-col gap-1.5">
+          <span className="text-[13px] font-extrabold tracking-[1.2px] text-muted">IN THE SCENE, NO MIC</span>
+          <div className="grid gap-2.5" style={{ gridTemplateColumns: "repeat(auto-fill, minmax(min(100%, 220px), 1fr))" }}>
+            {noMic.map(chip)}
+          </div>
+        </div>
+      )}
+      <div
+        data-drop="out"
+        onClick={() => held && void takeOut(held)}
+        className={cx(
+          "flex min-h-16 items-center justify-center gap-2 rounded-[20px] border-2 border-dashed px-4 text-[15px] font-black",
+          over === "out" ? "border-coral bg-coral-bg text-coral-text" : drag || held ? "border-coral/60 text-coral-text" : "border-[#3A4256] text-ghost",
+        )}
+      >
+        <Icon name="trash" size={18} />
+        {held ? `Take ${charName(data, held)} out of the scene` : "Drop here to take someone out of the scene"}
+      </div>
+      {drag && (
+        <div className="pointer-events-none fixed z-50 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-lime bg-card px-4 py-2 text-[15px] font-black shadow-2xl" style={{ left: drag.x, top: drag.y }}>
+          {charName(data, drag.ch)}
+        </div>
+      )}
+    </div>
   );
 }
 

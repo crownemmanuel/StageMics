@@ -29,7 +29,7 @@ import { describeChange, micChartLinks, planPull } from "./micchart.ts";
 import { MicChartLink } from "./micchartSync.ts";
 import { Recorder } from "./recorder.ts";
 import { ShaderLink } from "./shader.ts";
-import { DEFAULT_SHOWS_FOLDER, backupShow, buildShowFile, parseShowFile, placePhotos, summarize, writeShowFile } from "./showfile.ts";
+import { DEFAULT_SHOWS_FOLDER, backupShow, buildShowFile, listShowPresets, parseShowFile, placePhotos, readShowPreset, removeShowPreset, saveShowPreset, summarize, writeShowFile } from "./showfile.ts";
 import { SOUND_COMMANDS, type SoundCommand } from "./spec.ts";
 import { loadDeskNames, loadLive, saveDeskNames, saveLive, saveSettings, saveShow, type DeskNameStash, type LiveFile } from "./store.ts";
 
@@ -449,6 +449,29 @@ export class Engine {
         this.ev.log(`opened show “${p.show.name}” (${summary.from}); the previous show is kept in ${backup}`);
         return { ...summary, backup, deskApplied: a.desk === true && !!p.desk };
       }
+      case "showpreset.save": {
+        const info = saveShowPreset(buildShowFile(this.show, this.settings, this.rt.appVersion), s(a, "name", false));
+        this.ev.log(`saved show preset “${info.name}”`);
+        return info;
+      }
+      case "showpreset.list":
+        return listShowPresets();
+      case "showpreset.recall": {
+        const id = s(a, "id");
+        const p = parseShowFile(readShowPreset(id));
+        const name = listShowPresets().find((x) => x.id === id)?.name ?? id;
+        if (this.rec.recording) throw new UserError("Stop the recording before recalling a show preset");
+        if (this.activeScene()) throw new UserError("End the live scene before recalling a show preset");
+        const backup = backupShow(this.show);
+        placePhotos(p);
+        this.replaceShow(p.show);
+        this.ev.log(`recalled show preset “${name}”; the show before it is kept in ${backup}`);
+        return { ...summarize(p), preset: name, backup };
+      }
+      case "showpreset.remove": {
+        removeShowPreset(s(a, "id"));
+        return { ok: true };
+      }
       case "show.reveal": {
         const dir = DEFAULT_SHOWS_FOLDER;
         mkdirSync(dir, { recursive: true });
@@ -533,6 +556,16 @@ export class Engine {
           for (const id of Object.keys(q.fx)) if (!sc.cast.includes(id)) delete q.fx[id];
         }
         return this.touch();
+      }
+      case "scene.leave": {
+        // One cast member out of one scene (the mic chart page's edit mode, backstage). Not in the live scene:
+        // their mic would stay as it is on the desk; the operator does that from Build.
+        const sc = this.scene(a);
+        const id = s(a, "character");
+        if (!sc.cast.includes(id)) return { unchanged: true };
+        if (sc.id === this.rt.activeSceneId) throw new UserError(`Scene ${sc.code} is live: take people out of it on the operator screen`);
+        this.ev.log(`${source}: ${charById(this.show, id)?.name ?? id} taken out of scene ${sc.code}`);
+        return this.exec("scene.cast", { scene: sc.id, cast: sc.cast.filter((x) => x !== id) }, source);
       }
       case "scene.resetMics": {
         const sc = this.scene(a);

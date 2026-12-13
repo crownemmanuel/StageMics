@@ -13,6 +13,9 @@ import { Card } from "../build/BuildMode.tsx";
 import { cmd, toast, useOp } from "../lib/store.ts";
 import { ask, Dot, cx, fmtTime } from "../lib/ui.tsx";
 
+/** One empty list for store selectors: a fresh [] on every read would re-render forever (StageNet off). */
+const NONE: never[] = [];
+
 const APP_NAME: Record<string, string> = { stagemics: "StageMics", livestage: "LiveStage", stagelight: "StageLight", shader: "Shader" };
 const LINK_NAME: Record<string, string> = { stagemics: "StageMics", livestage: "LiveStage", stagelight: "StageLight", dlive: "dLive", artnet: "Art-Net", shader: "Shader" };
 
@@ -211,7 +214,7 @@ export function PeerAsks() {
 
 /** Other StageMics and the desk each one uses: pick the address, and see two computers on one desk. */
 export function DeskPeers({ host, port }: { host: string; port: number }) {
-  const peers = useOp((s) => s.runtime?.network?.peers ?? []);
+  const peers = useOp((s) => s.runtime?.network?.peers ?? NONE);
   const mics = peers.filter((p) => p.app === "stagemics");
   if (!mics.length) return null;
   const desk = (p: StageNetPeer) => p.links.find((l) => l.to === "dlive");
@@ -249,7 +252,7 @@ export function DeskPeers({ host, port }: { host: string; port: number }) {
 
 /** In the Shader card: the Shaders on the show network, Request connection (or a typed address), and how it went. */
 export function ShaderPair() {
-  const peers = useOp((s) => s.runtime?.network?.peers ?? []);
+  const peers = useOp((s) => s.runtime?.network?.peers ?? NONE);
   const pairing = useOp((s) => s.runtime?.network?.shaderPairing ?? null);
   const sh = useOp((s) => s.settings!.shader);
   const listening = useOp((s) => !!s.runtime?.network?.listening);
@@ -327,7 +330,7 @@ export function ShaderAsks() {
 
 /** This computer's own addresses (show network first) and the ports others need: what to type on the other end. */
 export function ThisComputer({ ports = ["osc", "http", "stagenet"] }: { ports?: ("osc" | "http" | "stagenet")[] }) {
-  const lan = useOp((s) => s.runtime?.lan ?? []);
+  const lan = useOp((s) => s.runtime?.lan ?? NONE);
   const osc = useOp((s) => s.runtime?.osc);
   const net = useOp((s) => s.runtime?.network);
   const http = Number(location.port) || (location.protocol === "https:" ? 443 : 80);

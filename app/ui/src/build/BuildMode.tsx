@@ -156,10 +156,7 @@ function SceneEditor({ show, scene }: { show: SoundShow; scene: SoundScene }) {
               <Avatar c={char} size={52} />
               <span className="flex flex-col">
                 <span className="text-xl font-black">{char.name}</span>
-                <span className={cx("text-[13px] font-extrabold", clashes.includes(mic ?? -1) ? "text-amber" : "text-muted")}>
-                  {mic != null ? `MIC ${mic}` : "NO MIC"}
-                  {scene.mics[char.id] !== undefined && " · backstage"}
-                </span>
+                <MicMenu show={show} scene={scene} charId={char.id} name={char.name} mic={mic} clash={clashes.includes(mic ?? -1)} />
               </span>
               <button type="button" aria-label={`Take ${char.name} out of this scene`} onClick={() => void cmd("scene.cast", { scene: scene.id, cast: scene.cast.filter((x) => x !== char.id) })} className="ml-1 inline-flex size-8 items-center justify-center rounded-full text-ghost hover:bg-chip hover:text-text">
                 <Icon name="close" size={16} />
@@ -205,7 +202,7 @@ function SceneEditor({ show, scene }: { show: SoundShow; scene: SoundScene }) {
           )}
           {overrides > 0 && (
             <button type="button" onClick={() => void cmd("scene.resetMics", { scene: scene.id })} className="rounded-xl bg-chip px-3 py-1.5 text-soft">
-              Undo backstage mic changes ({overrides})
+              Everyone back on their usual mic ({overrides})
             </button>
           )}
         </div>
@@ -213,6 +210,49 @@ function SceneEditor({ show, scene }: { show: SoundShow; scene: SoundScene }) {
 
       <CueGrid show={show} scene={scene} />
     </>
+  );
+}
+
+/** The cast member's mic in this scene, as a button: pick another mic (whoever wears it gets theirs, a swap). */
+function MicMenu({ show, scene, charId, name, mic, clash }: { show: SoundShow; scene: SoundScene; charId: string; name: string; mic: number | null; clash: boolean }) {
+  const [open, setOpen] = useState(false);
+  const box = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const close = (e: PointerEvent) => !box.current?.contains(e.target as Node) && setOpen(false);
+    const esc = (e: KeyboardEvent) => e.key === "Escape" && setOpen(false);
+    document.addEventListener("pointerdown", close);
+    document.addEventListener("keydown", esc);
+    return () => {
+      document.removeEventListener("pointerdown", close);
+      document.removeEventListener("keydown", esc);
+    };
+  }, [open]);
+  const wearer = new Map<number, string>();
+  for (const { char, mic: m } of castWithMics(show, scene)) if (m != null && char.id !== charId) wearer.set(m, wearer.has(m) ? `${wearer.get(m)} & ${char.name}` : char.name);
+  const pick = (n: number) => {
+    setOpen(false);
+    if (n !== mic) void cmd("assign", { scene: scene.id, character: charId, mic: n });
+  };
+  return (
+    <div ref={box} className="relative">
+      <button type="button" onClick={() => setOpen(!open)} aria-haspopup="listbox" aria-expanded={open} aria-label={`${name}'s mic in this scene: ${mic != null ? mic : "none"}. Change`} className={cx("-ml-1.5 inline-flex items-center gap-1 rounded-lg px-1.5 py-0.5 text-[13px] font-extrabold hover:bg-chip", clash ? "text-amber" : "text-muted")}>
+        {mic != null ? `MIC ${mic}` : "NO MIC"}
+        {scene.mics[charId] !== undefined && " · this scene"}
+        <Icon name="down" size={13} stroke={2.6} />
+      </button>
+      {open && (
+        <div role="listbox" aria-label={`Mic for ${name}`} className="absolute top-8 left-0 z-30 grid max-h-[360px] w-[300px] grid-cols-1 gap-0.5 overflow-y-auto rounded-[18px] border border-line2 bg-card p-1.5 shadow-2xl">
+          {show.mics.map((m) => (
+            <button key={m.n} type="button" role="option" aria-selected={m.n === mic} onClick={() => pick(m.n)} className={cx("flex items-center gap-3 rounded-xl px-3 py-2 text-left hover:bg-chip", m.n === mic && "bg-sel")}>
+              <span className={cx("inline-flex h-8 min-w-10 items-center justify-center rounded-lg px-1.5 text-[14px] font-black", m.n === mic ? "bg-lime text-ink" : "bg-chip")}>{m.n}</span>
+              <span className={cx("min-w-0 flex-1 truncate text-[14px] font-extrabold", wearer.has(m.n) || m.n === mic ? "text-soft" : "text-ghost")}>{m.n === mic ? `${name} · now${wearer.has(m.n) ? ` & ${wearer.get(m.n)}` : ""}` : (wearer.get(m.n) ?? "free")}</span>
+              {wearer.has(m.n) && m.n !== mic && <span className="text-[12px] font-extrabold text-muted">swap</span>}
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
   );
 }
 

@@ -161,3 +161,72 @@ export function placePhotos(p: ParsedShow) {
   }
   for (const c of p.show.characters) if (c.photo) c.photo = renamed[c.photo] ?? null;
 }
+
+// ---------------------------------------------------------------- show presets (saved versions of the show)
+// The whole show as it is now, kept in the data folder under a name, to recall later exactly as it was: the
+// same file as an export (photos included, so a later retake does not change it). Recall is an import.
+
+const PRESET_DIR = join(DATA_DIR, "show-presets");
+const PRESET_ID = /^sp_[a-z0-9]+$/;
+
+export interface ShowPresetInfo {
+  id: string;
+  name: string;
+  /** When it was saved (ms). */
+  at: number;
+  showName: string;
+  scenes: number;
+  characters: number;
+}
+interface ShowPresetFile extends ShowFile {
+  preset: { id: string; name: string; at: number };
+}
+
+const presetPath = (id: string) => {
+  if (!PRESET_ID.test(id)) throw new UserError("No such show preset");
+  return join(PRESET_DIR, `${id}.json`);
+};
+
+export function saveShowPreset(file: ShowFile, name: string): ShowPresetInfo {
+  mkdirSync(PRESET_DIR, { recursive: true });
+  const at = Date.now();
+  let id = `sp_${at.toString(36)}`;
+  for (let i = 2; existsSync(join(PRESET_DIR, `${id}.json`)); i++) id = `sp_${at.toString(36)}${i}`;
+  const clean = name.replace(/[\u0000-\u001f]/g, "").replace(/\s+/g, " ").trim().slice(0, 80) || `${file.show.name} ${stamp()}`;
+  const out: ShowPresetFile = { ...file, preset: { id, name: clean, at } };
+  writeAtomic(join(PRESET_DIR, `${id}.json`), JSON.stringify(out));
+  return infoOf(out);
+}
+
+function infoOf(f: ShowPresetFile): ShowPresetInfo {
+  return { id: f.preset.id, name: f.preset.name, at: f.preset.at, showName: f.show.name, scenes: f.show.scenes.filter((x) => !x.removed).length, characters: f.show.characters.length };
+}
+
+/** Saved show presets, newest first. Unreadable files are skipped. */
+export function listShowPresets(): ShowPresetInfo[] {
+  if (!existsSync(PRESET_DIR)) return [];
+  const out: ShowPresetInfo[] = [];
+  for (const f of readdirSync(PRESET_DIR)) {
+    if (!f.endsWith(".json") || !PRESET_ID.test(f.slice(0, -5))) continue;
+    try {
+      const j = JSON.parse(readFileSync(join(PRESET_DIR, f), "utf8")) as ShowPresetFile;
+      if (j?.preset?.id && j.show) out.push(infoOf(j));
+    } catch {
+      /* half-written or damaged: not offered */
+    }
+  }
+  return out.sort((a, b) => b.at - a.at);
+}
+
+/** The preset's file text (a show file), for parseShowFile. */
+export function readShowPreset(id: string): string {
+  const p = presetPath(id);
+  if (!existsSync(p)) throw new UserError("No such show preset");
+  return readFileSync(p, "utf8");
+}
+
+export function removeShowPreset(id: string) {
+  const p = presetPath(id);
+  if (!existsSync(p)) throw new UserError("No such show preset");
+  unlinkSync(p);
+}

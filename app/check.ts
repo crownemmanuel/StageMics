@@ -635,6 +635,38 @@ try {
   ok("… after restore a mic change renames nothing", !surfaceEvents.some((e) => e.type === "name" && e.channel.kind === "input" && (e.name === "Mary")));
   await api("scene.end");
 
+  // ---- show presets (saved versions of the show) and the mic chart's edit mode (scene.leave from backstage)
+  const stateNow = async () => (await (await fetch(`http://127.0.0.1:${HTTP}/api/state`)).json()) as any;
+  await api("scene.cast", { scene: "scene_c", cast: ["ch_mary", "ch_joseph"] });
+  const sp1 = await api("showpreset.save", { name: "Before rehearsal" });
+  ok("show presets: save the show as it is now", sp1.ok && /^sp_/.test(sp1.result.id) && sp1.result.name === "Before rehearsal", JSON.stringify(sp1));
+  const spl = await api("showpreset.list");
+  ok("… listed with its name and size", spl.ok && spl.result.length === 1 && spl.result[0].id === sp1.result.id && spl.result[0].scenes > 0, JSON.stringify(spl.result));
+  const big = (await stateNow()).show.scenes.find((x: any) => x.id === "scene_c") as { id: string; cast: string[] };
+  const [keep, out] = big.cast;
+  const castBefore = [...big.cast];
+  const lb = new WebSocket(`ws://127.0.0.1:${HTTP}/ws?role=backstage`);
+  const lbMsgs: any[] = [];
+  lb.on("message", (m) => lbMsgs.push(JSON.parse(String(m))));
+  await new Promise((r) => lb.once("open", r));
+  lb.send(JSON.stringify({ t: "cmd", id: 1, cmd: "scene.leave", args: { scene: big.id, character: out } }));
+  ok("mic chart edit (backstage role): take someone out of a scene", await until(() => lbMsgs.some((m) => m.t === "res" && m.id === 1 && m.ok)) && (await stateNow()).show.scenes.find((x: any) => x.id === big.id).cast.join() === castBefore.filter((x) => x !== out).join());
+  await api("scene.activate", { scene: big.id });
+  lb.send(JSON.stringify({ t: "cmd", id: 2, cmd: "scene.leave", args: { scene: big.id, character: keep } }));
+  ok("… refused while that scene is live", await until(() => lbMsgs.some((m) => m.t === "res" && m.id === 2 && !m.ok && /live/.test(m.error))) && (await stateNow()).show.scenes.find((x: any) => x.id === big.id).cast.includes(keep));
+  const spLive = await api("showpreset.recall", { id: sp1.result.id });
+  ok("… a show preset is not recalled while a scene is live", !spLive.ok && /live/.test(spLive.error ?? ""), JSON.stringify(spLive));
+  await api("scene.end");
+  lb.close();
+  await api("show.rename", { name: "Changed after the preset" });
+  const spr = await api("showpreset.recall", { id: sp1.result.id });
+  const spAfter = await stateNow();
+  ok("… recall puts the show back as saved (cast and name), keeping a backup", spr.ok && !!spr.result.backup && existsSync(spr.result.backup) && spAfter.show.scenes.find((x: any) => x.id === big.id).cast.join() === castBefore.join() && spAfter.show.name !== "Changed after the preset", JSON.stringify(spr));
+  ok("… unknown or odd ids are refused", !(await api("showpreset.recall", { id: "sp_nope" })).ok && !(await api("showpreset.recall", { id: "../settings" })).ok);
+  const spd = await api("showpreset.remove", { id: sp1.result.id });
+  ok("… delete a preset", spd.ok && (await api("showpreset.list")).result.length === 0);
+  await api("scene.cast", { scene: "scene_c", cast: ["ch_mary"] });
+
   // ---- show files: export the whole show (with a photo) and open it again
   const png = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
   await fetch(`http://127.0.0.1:${HTTP}/api/photo/ch_mary`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ data: png, thumb: png }) });

@@ -578,6 +578,7 @@ export function GeneralPage({ onImport }: { onImport: () => void }) {
             Import scenes from LiveStage
           </button>
         </Card>
+        <ShowPresetsCard />
         <ShowFileCard />
         <CastPhotosCard />
         <AgentCard />
@@ -846,6 +847,103 @@ async function postShow(body: { json: string; dryRun?: boolean; desk?: boolean }
   const j = (await r.json()) as { ok: boolean; result?: ShowSummary & { backup?: string }; error?: string };
   if (!j.ok) throw new Error(j.error ?? "That show could not be opened");
   return j.result!;
+}
+
+interface ShowPresetInfo {
+  id: string;
+  name: string;
+  at: number;
+  showName: string;
+  scenes: number;
+  characters: number;
+}
+
+/** Named versions of the whole show kept in the app (data folder), recalled exactly as they were saved. */
+function ShowPresetsCard() {
+  const show = useOp((s) => s.show)!;
+  const rt = useOp((s) => s.runtime)!;
+  const [list, setList] = useState<ShowPresetInfo[] | null>(null);
+  const [name, setName] = useState("");
+  const [busy, setBusy] = useState(false);
+  const blocked = rt.rec.state === "recording" ? "Stop the recording first" : rt.activeSceneId ? "End the live scene first" : null;
+  const load = () => void cmd<ShowPresetInfo[]>("showpreset.list").then(setList, () => setList([]));
+  useEffect(load, []);
+  const when = (at: number) => new Date(at).toLocaleString([], { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+
+  const save = async () => {
+    setBusy(true);
+    try {
+      const r = await cmd<ShowPresetInfo>("showpreset.save", { name: name.trim() });
+      setName("");
+      toast(`Saved “${r.name}”`);
+      load();
+    } catch {
+      /* toast already shown */
+    } finally {
+      setBusy(false);
+    }
+  };
+  const recall = async (p: ShowPresetInfo) => {
+    if (!(await ask(`Recall “${p.name}” (${p.scenes} scenes, ${p.characters} characters, saved ${when(p.at)})? It replaces “${show.name}” as it is now: casts, mics per scene, cues, levels and characters. The current show is kept as a backup. Nothing is sent to the desk.`, { ok: "Recall this preset" }))) return;
+    setBusy(true);
+    try {
+      await cmd("showpreset.recall", { id: p.id });
+      toast(`Recalled “${p.name}”`);
+    } catch {
+      /* toast already shown */
+    } finally {
+      setBusy(false);
+    }
+  };
+  const remove = async (p: ShowPresetInfo) => {
+    if (!(await ask(`Delete the show preset “${p.name}”? The show itself is not changed.`, { ok: "Delete preset" }))) return;
+    try {
+      await cmd("showpreset.remove", { id: p.id });
+      load();
+    } catch {
+      /* toast already shown */
+    }
+  };
+
+  return (
+    <Card title="Show presets">
+      <span className="text-sm font-extrabold text-muted">Save the show as it is now (who is in each scene and on which mic, cues, levels, characters and photos) and recall it later exactly as it was, for example before backstage swaps mics around in a rehearsal. Kept on this computer.</span>
+      <form
+        className="flex flex-wrap gap-2"
+        onSubmit={(e) => {
+          e.preventDefault();
+          void save();
+        }}
+      >
+        <input value={name} onChange={(e) => setName(e.target.value)} maxLength={80} placeholder={`${show.name} · ${when(Date.now())}`} aria-label="Preset name" className="min-w-0 flex-[1_1_240px] rounded-[14px] bg-well px-4 py-2.5 text-[15px] font-extrabold outline-none placeholder:text-ghost focus:ring-2 focus:ring-lime" />
+        <button type="submit" disabled={busy} className="rounded-[14px] bg-lime px-4 py-2.5 text-[15px] font-black text-ink disabled:opacity-50">
+          Save current show
+        </button>
+      </form>
+      {list && list.length > 0 && (
+        <ul className="flex flex-col gap-1.5" aria-label="Saved show presets">
+          {list.map((p) => (
+            <li key={p.id} className="flex flex-wrap items-center gap-3 rounded-2xl bg-well px-3.5 py-2.5">
+              <span className="flex min-w-0 flex-[1_1_200px] flex-col">
+                <span className="truncate text-[15px] font-black">{p.name}</span>
+                <span className="text-[12px] font-extrabold text-muted">
+                  {when(p.at)} · {p.scenes} scenes · {p.characters} characters{p.showName !== show.name ? ` · ${p.showName}` : ""}
+                </span>
+              </span>
+              <button type="button" disabled={busy || !!blocked} title={blocked ?? undefined} onClick={() => void recall(p)} className="rounded-[12px] bg-chip px-3 py-1.5 text-[13px] font-black disabled:opacity-50">
+                Recall
+              </button>
+              <button type="button" aria-label={`Delete ${p.name}`} onClick={() => void remove(p)} className="inline-flex size-8 items-center justify-center rounded-full text-ghost hover:bg-chip hover:text-text">
+                <Icon name="trash" size={16} />
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+      {list && !list.length && <span className="text-sm font-extrabold text-ghost">No presets saved yet.</span>}
+      {blocked && list && list.length > 0 && <span className="text-sm font-extrabold text-amber">{blocked} to recall a preset.</span>}
+    </Card>
+  );
 }
 
 function ShowFileCard() {
