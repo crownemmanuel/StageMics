@@ -8,7 +8,8 @@ import { cx } from "../lib/ui.tsx";
 import { GreenroomDisplay } from "./Display.tsx";
 
 const LAYOUTS: { id: GreenroomSettings["layout"]; label: string; hint: string }[] = [
-  { id: "lower", label: "Lower third", hint: "A band along the bottom: on stage left, next right" },
+  { id: "lower", label: "Lower third", hint: "A band along the bottom: on stage left, next right; a long cast scrolls" },
+  { id: "lowerAll", label: "Lower, all names", hint: "A band along the bottom, a bit taller: everyone in both scenes at once, no scrolling" },
   { id: "half", label: "Half", hint: "A panel down the right side: on stage above, next below" },
   { id: "full", label: "Full screen", hint: "The whole screen, big cards" },
 ];
@@ -50,7 +51,7 @@ export function GreenroomControls({ view, set, link, disabled }: { view: Backsta
       )}
       <fieldset className="flex flex-col gap-2" disabled={off}>
         <legend className="mb-2 text-[13px] font-extrabold tracking-[1.2px] text-muted uppercase">Layout</legend>
-        <div className="grid grid-cols-3 gap-2">
+        <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
           {LAYOUTS.map((l) => (
             <button key={l.id} type="button" onClick={() => send({ layout: l.id })} aria-pressed={g.layout === l.id} title={l.hint} className={cx("flex min-h-14 flex-col items-center justify-center gap-1 rounded-2xl border-2 px-2 py-2 text-[15px] font-black", g.layout === l.id ? "border-lime bg-lime-card text-lime" : "border-line2 text-soft")}>
               <LayoutIcon id={l.id} on={g.layout === l.id} />
@@ -61,7 +62,7 @@ export function GreenroomControls({ view, set, link, disabled }: { view: Backsta
       </fieldset>
       <fieldset className="flex flex-col gap-2" disabled={off}>
         <legend className="mb-2 text-[13px] font-extrabold tracking-[1.2px] text-muted uppercase">Background</legend>
-        {g.layout === "full" && <span className="text-[13px] font-extrabold text-muted">Full screen is always dark; this colour is behind Lower third and Half.</span>}
+        {g.layout === "full" && <span className="text-[13px] font-extrabold text-muted">Full screen is always dark; this colour is behind the lower thirds and Half.</span>}
         <div className="flex flex-wrap items-center gap-2">
           {COLOURS.map((c) => (
             <button key={c.hex} type="button" onClick={() => send({ background: c.hex })} aria-pressed={g.background === c.hex} className={cx("flex min-h-11 items-center gap-2 rounded-full border-2 py-1.5 pr-3.5 pl-1.5 text-[14px] font-black", g.background === c.hex ? "border-lime text-text" : "border-line2 text-soft")}>
@@ -98,6 +99,13 @@ function LayoutIcon({ id, on }: { id: GreenroomSettings["layout"]; on: boolean }
     <svg width="44" height="26" viewBox="0 0 44 26" aria-hidden>
       <rect x="1" y="1" width="42" height="24" rx="4" fill="none" stroke={c} strokeWidth="2" />
       {id === "lower" && <rect x="3" y="18" width="38" height="5" rx="1.5" fill={c} />}
+      {id === "lowerAll" && (
+        <>
+          <rect x="3" y="15" width="38" height="8" rx="1.5" fill={c} />
+          {[5, 11, 17, 25, 31, 37].map((x) => <rect key={x} x={x} y={17} width="4" height="1.6" rx="0.8" fill="#0B0D12" />)}
+          {[5, 11, 25, 31].map((x) => <rect key={x} x={x} y={20} width="4" height="1.6" rx="0.8" fill="#0B0D12" />)}
+        </>
+      )}
       {id === "half" && <rect x="27" y="3" width="14" height="20" rx="1.5" fill={c} />}
       {id === "full" && <rect x="3" y="3" width="38" height="20" rx="1.5" fill={c} />}
     </svg>

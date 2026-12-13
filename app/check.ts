@@ -360,6 +360,8 @@ try {
   ok("green room: the stage manager (backstage page) changes the look, all screens see it", await until(() => bsMsgs.some((m) => m.t === "backstage" && m.view.greenroom?.layout === "lower" && m.view.greenroom.background === "#008000" && m.view.greenroom.showNextCast === false)));
   const badGr = await api("greenroom.set", { layout: "sideways", background: "green; x" });
   ok("green room: odd values are ignored (layout and colour stay)", badGr.ok && badGr.result.layout === "lower" && badGr.result.background === "#008000", JSON.stringify(badGr.result));
+  const allGr = await api("greenroom.set", { layout: "lowerAll" });
+  ok("green room: the lower third with every name (lowerAll) is a layout", allGr.ok && allGr.result.layout === "lowerAll" && allGr.result.background === "#008000", JSON.stringify(allGr.result));
   await api("scene.activate", { scene: "demo_7" });
   ok("green room: on stage now = the live scene, next = the one after it", await until(() => bsMsgs.some((m) => m.t === "backstage" && m.view.greenroom?.now?.id === "demo_7" && m.view.greenroom.next && m.view.greenroom.next.id !== "demo_7" && m.view.greenroom.now.cast.length > 0)));
   await api("scene.end");

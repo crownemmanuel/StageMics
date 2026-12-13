@@ -3,7 +3,7 @@
 // look the same. Everything is sized from the box it is drawn in, so it fits any screen (a TV, a projector,
 // a portrait monitor, a small preview).
 
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { Fragment, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import type { BackstageView, GreenroomScene } from "../../../server/model.ts";
 import { Avatar, cx } from "../lib/ui.tsx";
 
@@ -210,6 +210,116 @@ function Card({ c, mic, g, u, scale = 1 }: { c: Chars[number]; mic: number | nul
   );
 }
 
+/**
+ * A cast member sized in em (lower third, all names): the band picks one font size for every name, so the
+ * whole chip grows and shrinks with it.
+ */
+function EmChip({ c, mic, g }: { c: Chars[number]; mic: number | null; g: Green }) {
+  return (
+    <span className="inline-flex shrink-0 items-center rounded-full whitespace-nowrap" style={{ background: "#1A1E28", gap: "0.4em", padding: "0.16em 0.6em 0.16em 0.16em" }}>
+      {/* Avatar is sized in px: let its box follow the em size here instead. */}
+      <span className="block shrink-0 [&>span]:size-full!" style={{ width: "1.7em", height: "1.7em" }}>
+        <Face c={c} u={1} size={8} photos={g.showPhotos} />
+      </span>
+      <span className="font-black leading-none text-white">{c.name}</span>
+      {g.showMics && mic != null && (
+        <span className="inline-flex items-baseline rounded-full font-black leading-none" style={{ background: "#1C2130", color: ACCENT, fontSize: "0.86em", padding: "0.22em 0.55em", gap: "0.3em" }}>
+          <span style={{ fontSize: "0.66em", color: "#9AA3B5" }}>MIC</span>
+          {mic}
+        </span>
+      )}
+    </span>
+  );
+}
+
+/**
+ * Lower third with every name at once: the scene on stage and the next one side by side (stacked on a
+ * portrait screen), each cast wrapped onto as many lines as it needs. One font size for both casts, the
+ * largest at which everyone fits, found by trying sizes on the real layout before it is drawn. The side with
+ * more people gets more of the width. Only a cast too big even at the smallest size scrolls (slowly, up).
+ */
+function AllBand({ g, chars, u, portrait, box }: { g: Green; chars: Map<string, Chars[number]>; u: number; portrait: boolean; box: { w: number; h: number } }) {
+  const ref = useRef<HTMLDivElement>(null);
+  const sides = [
+    { sc: g.now, next: false, withCast: true },
+    ...(g.showNext ? [{ sc: g.next, next: true, withCast: g.showNextCast }] : []),
+  ].map((x) => ({ ...x, cast: x.sc && x.withCast ? castOf(x.sc, chars) : [] }));
+  const min = Math.max(7, 0.9 * u);
+  const max = 4.2 * u;
+  const [font, setFont] = useState(max);
+  // Anything that changes how much room the names need.
+  const key = JSON.stringify([sides.map((x) => [x.sc?.id, x.cast.map((p) => [p.c.name, p.mic])]), g.showMics, g.showPhotos, portrait, box.w, box.h]);
+  const [fontsReady, setFontsReady] = useState(0);
+  useEffect(() => {
+    let live = true;
+    void document.fonts?.ready.then(() => live && setFontsReady((n) => n + 1));
+    return () => {
+      live = false;
+    };
+  }, []);
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const boxes = [...el.querySelectorAll<HTMLElement>("[data-fitbox]")];
+    if (!boxes.length) return;
+    const fits = (px: number) => {
+      for (const b of boxes) b.style.fontSize = `${px}px`;
+      return boxes.every((b) => {
+        const c = b.querySelector<HTMLElement>("[data-fitcontent]");
+        return !c || (c.offsetHeight <= b.clientHeight + 1 && c.scrollWidth <= c.clientWidth + 1);
+      });
+    };
+    let best = min;
+    if (fits(max)) best = max;
+    else {
+      let lo = min;
+      let hi = max;
+      for (let i = 0; i < 12 && hi - lo > 0.25; i++) {
+        const mid = (lo + hi) / 2;
+        if (fits(mid)) lo = mid;
+        else hi = mid;
+      }
+      best = lo;
+    }
+    best = Math.floor(best * 4) / 4;
+    for (const b of boxes) b.style.fontSize = `${best}px`;
+    setFont(best);
+  }, [key, min, max, fontsReady]);
+
+  const rule = `${Math.max(2, 0.45 * u)}px solid ${ACCENT}`;
+  // A third of the screen (a little more stacked on a portrait screen, where the two scenes share it).
+  const height = portrait ? Math.min(box.h * 0.5, (g.showNext ? 64 : 36) * u) : Math.min(box.h * 0.42, 33 * u);
+  return (
+    <div ref={ref} className={cx("absolute inset-x-0 bottom-0 flex", portrait && "flex-col")} style={{ height, padding: `${1.6 * u}px ${2.6 * u}px`, gap: 2.4 * u, background: PANEL, borderTop: rule }}>
+      {sides.map((x, i) => (
+        <Fragment key={x.next ? "next" : "now"}>
+          {i > 0 && <span className={cx("shrink-0 self-stretch", portrait ? "h-px" : "w-px")} style={{ background: "#2A303D" }} />}
+          <div className="flex min-h-0 min-w-0 flex-col" style={{ gap: 1 * u, flex: x.withCast ? `${Math.max(8, x.cast.length)} 1 0` : "0 0 auto" }}>
+            {/* The scene name goes under the label only when the side leaves it too little room beside it. */}
+            <div className="flex min-w-0 shrink-0 flex-wrap items-center" style={{ gap: `${0.6 * u}px ${1.4 * u}px` }}>
+              <Label next={x.next} u={u} />
+              {x.sc ? (
+                <div className="min-w-0" style={{ flex: "1 1 0", minWidth: Math.min(24 * u, box.w * 0.2) }}>
+                  <Title sc={x.sc} u={u} size={3.6} oneLine />
+                </div>
+              ) : <Empty u={u} text={x.next ? "End of the show" : "Between scenes"} />}
+            </div>
+            {x.sc && x.withCast && (x.cast.length ? (
+              <div data-fitbox="" className="flex min-h-0 min-w-0 flex-1 flex-col" style={{ fontSize: font }}>
+                <Scroller axis="y" speed={2.2 * u} gap={0.4 * font} className="h-full">
+                  <div data-fitcontent="" className="flex w-full flex-wrap content-start items-center" style={{ gap: "0.4em 0.45em" }}>
+                    {x.cast.map(({ c, mic }) => <EmChip key={c.id} c={c} mic={mic} g={g} />)}
+                  </div>
+                </Scroller>
+              </div>
+            ) : <Empty u={u} text="No cast" />)}
+          </div>
+        </Fragment>
+      ))}
+    </div>
+  );
+}
+
 function castOf(sc: GreenroomScene, chars: Map<string, Chars[number]>) {
   return sc.cast.map((x) => ({ c: chars.get(x.id), mic: x.mic })).filter((x): x is { c: Chars[number]; mic: number | null } => !!x.c);
 }
@@ -260,7 +370,9 @@ export function GreenroomDisplay({ view, className }: { view: BackstageView; cla
   let body: ReactNode = null;
   if (g && box.w) {
     const showNext = g.showNext;
-    if (g.layout === "full") {
+    if (g.layout === "lowerAll") {
+      body = <AllBand g={g} chars={chars} u={u} portrait={portrait} box={box} />;
+    } else if (g.layout === "full") {
       // Full screen is for backstage to see who is coming next: the next scene fills the screen and what is on
       // stage is a slim strip on top. With "show the next scene" off, the scene on stage fills it instead.
       const focus = showNext ? g.next : g.now;

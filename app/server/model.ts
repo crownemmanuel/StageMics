@@ -193,8 +193,12 @@ export interface CloudSettings {
 
 /** The green room TV (docs/APP.md, "Green room display"): what it shows and how. Set by the operator or the stage manager. */
 export interface GreenroomSettings {
-  /** lower: a band along the bottom (now left, next right) · half: the bottom half · full: the whole screen. */
-  layout: "lower" | "half" | "full";
+  /**
+   * lower: a band along the bottom (now left, next right; a long cast scrolls) · lowerAll: the same band, a bit
+   * taller, with everyone in both scenes sized to fit at once (no scrolling) · half: a panel down the right side ·
+   * full: the whole screen.
+   */
+  layout: "lower" | "lowerAll" | "half" | "full";
   /** Behind the lower third and the side panel: the show's key green by default (#008000), so a video system can key it out. Full screen is always dark. */
   background: string;
   showNext: boolean;
@@ -203,7 +207,7 @@ export interface GreenroomSettings {
   showMics: boolean;
   showPhotos: boolean;
 }
-export const GREENROOM_LAYOUTS = ["lower", "half", "full"] as const;
+export const GREENROOM_LAYOUTS = ["lower", "lowerAll", "half", "full"] as const;
 export const DEFAULT_GREENROOM: GreenroomSettings = { layout: "full", background: "#008000", showNext: true, showNextCast: true, showMics: true, showPhotos: true };
 
 /** The mic chart (docs/APP.md, "Mic chart"): pushed to and pulled from the Firebase project of `sync.cloud`. */

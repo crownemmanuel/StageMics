@@ -44,7 +44,7 @@ Out of the box it talks to the **Allen & Heath dLive**. Using a different desk? 
 
 **Green room display**
 
-- A page for the green room TV (`http://<this computer>:1450/greenroom`): the scene on stage and the next one, with everyone in them, their photos and mic numbers, updating live as the show moves. Three layouts (a lower-third band, a panel down the right side, or full screen), any background colour (a green or blue to key out: nothing on the picture itself is green), and switches for the next scene, who is in it, mics and photos. Fits any screen, landscape or portrait. The operator sets it in Settings → Backstage; the stage manager can change it from the mic chart page. [docs/APP.md](docs/APP.md#green-room-display).
+- A page for the green room TV (`http://<this computer>:1450/greenroom`): the scene on stage and the next one, with everyone in them, their photos and mic numbers, updating live as the show moves. Four layouts (a lower-third band, a lower third that fits every name in both scenes at once, a panel down the right side, or full screen), any background colour (a green or blue to key out: nothing on the picture itself is green), and switches for the next scene, who is in it, mics and photos. Fits any screen, landscape or portrait. The operator sets it in Settings → Backstage; the stage manager can change it from the mic chart page. [docs/APP.md](docs/APP.md#green-room-display).
 
 **Driven by LiveStage** (optional)
 
