@@ -206,9 +206,11 @@ export interface GreenroomSettings {
   showNextCast: boolean;
   showMics: boolean;
   showPhotos: boolean;
+  /** The actor's name big, the character small under it (a character with no actor yet keeps its own name). */
+  showActors: boolean;
 }
 export const GREENROOM_LAYOUTS = ["lower", "lowerAll", "half", "full"] as const;
-export const DEFAULT_GREENROOM: GreenroomSettings = { layout: "full", background: "#008000", showNext: true, showNextCast: true, showMics: true, showPhotos: true };
+export const DEFAULT_GREENROOM: GreenroomSettings = { layout: "full", background: "#008000", showNext: true, showNextCast: true, showMics: true, showPhotos: true, showActors: false };
 
 /** The mic chart (docs/APP.md, "Mic chart"): pushed to and pulled from the Firebase project of `sync.cloud`. */
 export interface MicChartSettings {
@@ -877,5 +879,6 @@ export function readGreenroom(v: unknown, base: GreenroomSettings = DEFAULT_GREE
     showNextCast: flag("showNextCast"),
     showMics: flag("showMics"),
     showPhotos: flag("showPhotos"),
+    showActors: flag("showActors"),
   };
 }

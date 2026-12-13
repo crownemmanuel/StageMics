@@ -1,4 +1,4 @@
-// Show mode: run the scene. Scenes on the left; the scene header with Activate / Next cue / End scene;
+// Show mode: run the scene. Scenes on the left; the scene header with Activate / Next cue / End scene / Unmute all;
 // the cue strip; one card per cast member with a big LIVE / MUTED toggle. What a card shows is what the
 // desk reports, so a mute pressed on the surface shows here too.
 
@@ -188,6 +188,17 @@ function SceneRun({ show, rt, scene, active, pending, strays, openFx, openMusic 
               >
                 <Icon name="stop" stroke={2.6} />
                 End scene
+              </button>
+              {/* The opposite of MUTE ALL for this scene. Smaller, and on click rather than on press, so it is
+                  never hit by a slip. */}
+              <button
+                type="button"
+                onClick={() => void cmd("scene.unmuteAll")}
+                title="Unmute every mic in this scene, whatever the cue says (Next cue puts the cue's mics back)"
+                className="inline-flex items-center gap-2 self-center rounded-2xl border-2 border-lime px-4 py-2.5 text-[15px] font-black tracking-[0.5px] text-lime active:scale-95"
+              >
+                <Icon name="mic" size={18} stroke={2.6} />
+                UNMUTE ALL
               </button>
             </>
           )}

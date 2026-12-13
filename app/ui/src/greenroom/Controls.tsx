@@ -20,11 +20,12 @@ const COLOURS: { hex: string; name: string }[] = [
   { hex: "#0047BB", name: "Blue (key)" },
   { hex: "#FFFFFF", name: "White" },
 ];
-const TOGGLES: { k: "showNext" | "showNextCast" | "showMics" | "showPhotos"; label: string }[] = [
+const TOGGLES: { k: "showNext" | "showNextCast" | "showMics" | "showPhotos" | "showActors"; label: string }[] = [
   { k: "showNext", label: "Show the next scene" },
   { k: "showNextCast", label: "Who is in the next scene" },
   { k: "showMics", label: "Mic numbers" },
   { k: "showPhotos", label: "Photos" },
+  { k: "showActors", label: "Actor names (character small underneath)" },
 ];
 
 export function GreenroomControls({ view, set, link, disabled }: { view: BackstageView | null; set: (patch: Partial<GreenroomSettings>) => Promise<unknown>; link?: string | null; disabled?: boolean }) {

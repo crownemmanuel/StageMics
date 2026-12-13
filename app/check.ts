@@ -336,11 +336,22 @@ try {
   osc(SOUND_OSC.panic);
   ok("/sound/panic: every mic muted on the desk", await until(async () => (await status()).mics.every((m) => m.live === false)));
   ok("… the surface saw In 88 muted", sawMute(88, true));
+  // ---- unmute scene: the opposite of MUTE ALL, for the live scene's cast only
+  const um = await api("scene.unmuteAll", {});
+  ok("scene.unmuteAll: every mic of the live scene (demo_7) back live on the desk", um.ok && um.result.scene === "demo_7" && um.result.unmuted.length >= 3 && (await until(async () => {
+    const s = await status();
+    return um.result.unmuted.every((n: number) => s.mics.find((m) => m.mic === n)?.live === true);
+  })) && sawMute(77, false) && sawMute(79, false) && sawMute(80, false), JSON.stringify(um.result ?? um.error));
+  ok("… a mic not in the scene (12) stays muted", (await micLive(12)) === false);
+  osc(SOUND_OSC.panic);
+  await until(async () => (await status()).mics.every((m) => m.live === false));
 
   osc(SOUND_OSC.sceneActivate, "demo_12");
   await until(async () => (await status()).cue?.n === 1);
   osc(SOUND_OSC.sceneEnd);
   ok("/sound/scene/end", await until(async () => (await status()).cue === null));
+  const umNone = await api("scene.unmuteAll", {});
+  ok("scene.unmuteAll with no scene live is refused, nothing opens", !umNone.ok && /No scene is live/.test(umNone.error ?? "") && (await status()).mics.every((m) => m.live !== true), umNone.error);
 
   // ---- backstage page (WebSocket, LAN role)
   const bs = new WebSocket(`ws://127.0.0.1:${HTTP}/ws?role=backstage`);
@@ -362,6 +373,9 @@ try {
   ok("green room: odd values are ignored (layout and colour stay)", badGr.ok && badGr.result.layout === "lower" && badGr.result.background === "#008000", JSON.stringify(badGr.result));
   const allGr = await api("greenroom.set", { layout: "lowerAll" });
   ok("green room: the lower third with every name (lowerAll) is a layout", allGr.ok && allGr.result.layout === "lowerAll" && allGr.result.background === "#008000", JSON.stringify(allGr.result));
+  const actGr = await api("greenroom.set", { showActors: true });
+  ok("green room: actor names is a toggle (off by default), other settings kept", allGr.result.showActors === false && actGr.ok && actGr.result.showActors === true && actGr.result.layout === "lowerAll", JSON.stringify(actGr.result));
+  await api("greenroom.set", { showActors: false });
   await api("scene.activate", { scene: "demo_7" });
   ok("green room: on stage now = the live scene, next = the one after it", await until(() => bsMsgs.some((m) => m.t === "backstage" && m.view.greenroom?.now?.id === "demo_7" && m.view.greenroom.next && m.view.greenroom.next.id !== "demo_7" && m.view.greenroom.now.cast.length > 0)));
   await api("scene.end");
@@ -797,6 +811,7 @@ try {
   ok("MCP marks stop_recording destructive, recorder_status read-only", !!tools.find((t) => t.name === "stop_recording")?.annotations?.destructiveHint && !!tools.find((t) => t.name === "recorder_status")?.annotations?.readOnlyHint);
   ok("MCP: save_scene_levels is not live, clear_trims is", !tools.find((t) => t.name === "save_scene_levels")?.annotations?.openWorldHint && !!tools.find((t) => t.name === "clear_trims")?.annotations?.openWorldHint);
   ok("MCP marks panic destructive and live", !!tools.find((t) => t.name === "panic")?.annotations?.destructiveHint && !!tools.find((t) => t.name === "panic")?.annotations?.openWorldHint);
+  ok("MCP has unmute_scene, marked live", !!tools.find((t) => t.name === "unmute_scene")?.annotations?.openWorldHint);
   const st = (await client.callTool({ name: "status", arguments: {} })) as { content: { text: string }[]; isError?: boolean };
   ok("MCP status", !st.isError && JSON.parse(st.content[0].text).desk.status === "connected");
   const dt = (await client.callTool({ name: "test_desk_connection", arguments: {} })) as { content: { text: string }[]; isError?: boolean };

@@ -11,7 +11,7 @@ Out of the box it talks to the **Allen & Heath dLive**. Using a different desk? 
 **Show mode** (the sound operator)
 
 - Scenes on the left, the actors in the scene on the right: a big card per person with their face, name and mic number, a **LIVE / MUTED** button and a fader.
-- **Activate scene** turns on the right mics. **Next cue** moves through the scene: each cue says who is live, and everyone else in the scene is muted. **End scene** mutes the scene's mics. **MUTE ALL** is always in the top bar.
+- **Activate scene** turns on the right mics. **Next cue** moves through the scene: each cue says who is live, and everyone else in the scene is muted. **End scene** mutes the scene's mics. **MUTE ALL** is always in the top bar; **UNMUTE ALL**, next to End scene, opens every mic in the scene on stage at once.
 - **Voice effects** per mic: tap a face and pick one (for example "Heaven", a delay and a big hall for an angel's voice), light, medium or full. Effects can also be part of a cue.
 - **What you see is what the desk says.** If someone presses mute on the desk itself, the card follows. A warning appears if a mic outside the scene is left on.
 - **Music panel** for show-wide channels like the playback players (Dante 1 and 2 here): mute and level from any scene.
@@ -44,7 +44,7 @@ Out of the box it talks to the **Allen & Heath dLive**. Using a different desk? 
 
 **Green room display**
 
-- A page for the green room TV (`http://<this computer>:1450/greenroom`): the scene on stage and the next one, with everyone in them, their photos and mic numbers, updating live as the show moves. Four layouts (a lower-third band, a lower third that fits every name in both scenes at once, a panel down the right side, or full screen), any background colour (a green or blue to key out: nothing on the picture itself is green), and switches for the next scene, who is in it, mics and photos. Fits any screen, landscape or portrait. The operator sets it in Settings → Backstage; the stage manager can change it from the mic chart page. [docs/APP.md](docs/APP.md#green-room-display).
+- A page for the green room TV (`http://<this computer>:1450/greenroom`): the scene on stage and the next one, with everyone in them, their photos and mic numbers, updating live as the show moves. Four layouts (a lower-third band, a lower third that fits every name in both scenes at once, a panel down the right side, or full screen), any background colour (a green or blue to key out: nothing on the picture itself is green), and switches for the next scene, who is in it, mics, photos and actor names (the actor big, the character small under it). Fits any screen, landscape or portrait. The operator sets it in Settings → Backstage; the stage manager can change it from the mic chart page. [docs/APP.md](docs/APP.md#green-room-display).
 
 **Driven by LiveStage** (optional)
 
@@ -139,7 +139,7 @@ SAFETY, for the whole task:
 
 ### Running the show with an agent
 
-The app is an MCP server for AI agents: it serves MCP at `http://127.0.0.1:1450/mcp` while it runs, and **Settings → General → Connect an agent** has a message to paste to your agent (Claude Code: `claude mcp add --transport http stagemics http://127.0.0.1:1450/mcp`). From a source checkout, `pnpm mcp` is the same tools over stdio. Tools cover status, scenes, cues, mics, levels, effects, music channels, backstage next scene, the recorder, the Shader link, show files, the desk connection test and panic. With it connected, you can ask your agent things like *"activate scene 7"*, *"put Heaven on Gabriel"*, *"bring Dante 1 down 3 dB"* or *"which scenes has backstage not checked yet?"*. Commands that reach the audience are marked as live, so a well-behaved agent asks before using them.
+The app is an MCP server for AI agents: it serves MCP at `http://127.0.0.1:1450/mcp` while it runs, and **Settings → General → Connect an agent** has a message to paste to your agent (Claude Code: `claude mcp add --transport http stagemics http://127.0.0.1:1450/mcp`). From a source checkout, `pnpm mcp` is the same tools over stdio. Tools cover status, scenes, cues, mics, levels, effects, music channels, backstage next scene, the recorder, the Shader link, show files, the desk connection test, panic and unmute scene. With it connected, you can ask your agent things like *"activate scene 7"*, *"put Heaven on Gabriel"*, *"bring Dante 1 down 3 dB"* or *"which scenes has backstage not checked yet?"*. Commands that reach the audience are marked as live, so a well-behaved agent asks before using them.
 
 ## Development
 

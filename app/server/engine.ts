@@ -408,6 +408,8 @@ export class Engine {
       }
       case "panic":
         return this.panic();
+      case "scene.unmuteAll":
+        return this.unmuteScene();
       case "desk.reconnect":
         this.desk.reconnect();
         return { ok: true };
@@ -1392,6 +1394,18 @@ export class Engine {
     this.dirty.runtime = true;
     this.queueFlush();
     return { muted: this.show.mics.map((m) => m.n) };
+  }
+
+  /** Unmute every cast member's mic in the live scene (the opposite of panic, for the scene on stage). */
+  private unmuteScene() {
+    const sc = this.activeScene();
+    if (!sc) throw new UserError("No scene is live: activate one first");
+    const mics = [...new Set(Object.values(effectiveMics(this.show, sc)))].sort((x, y) => x - y);
+    for (const m of mics) this.setMute(m, false);
+    this.ev.log(`unmute scene ${sc.code}: mics ${mics.join(", ") || "none"}`);
+    this.dirty.runtime = true;
+    this.queueFlush();
+    return { scene: sc.id, unmuted: mics };
   }
 
   setMute(mic: number, muted: boolean) {

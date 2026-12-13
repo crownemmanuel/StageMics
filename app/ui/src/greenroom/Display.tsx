@@ -175,15 +175,27 @@ function Face({ c, u, size, photos }: { c: Chars[number]; u: number; size: numbe
   return <Avatar c={{ ...c, palette, ...(photos ? {} : { photo: null, thumb: null }) }} size={Math.max(8, Math.round(size * u))} />;
 }
 
+/**
+ * The big name and the small line under it. With "Actor names" on, the actor is the big name and the character
+ * the small line; a character nobody has been cast in yet keeps its own name. Off: the character, then the actor.
+ */
+function names(c: Chars[number], g: Green): { main: string; sub: string } {
+  const actor = c.actor?.trim() ?? "";
+  if (g.showActors) return actor ? { main: actor, sub: c.name } : { main: c.name, sub: "" };
+  return { main: c.name, sub: actor };
+}
+
 /** A cast member on one line (lower third, half). */
 function Chip({ c, mic, g, u, scale = 1, row }: { c: Chars[number]; mic: number | null; g: Green; u: number; scale?: number; row?: boolean }) {
   // row: one person per line (the half panel), as wide as the panel, a long name wrapping onto two lines.
+  const n = names(c, g);
   return (
     <span className={cx("inline-flex shrink-0 items-center rounded-full", row ? "max-w-full" : "whitespace-nowrap")} style={{ background: "#1A1E28", borderRadius: row ? 3 * u * scale : undefined, gap: 0.9 * u * scale, padding: `${0.35 * u * scale}px ${1.2 * u * scale}px ${0.35 * u * scale}px ${0.35 * u * scale}px` }}>
       <Face c={c} u={u} size={4.4 * scale} photos={g.showPhotos} />
       <span className="flex min-w-0 flex-col leading-tight" data-fit={row ? "" : undefined}>
-        <span className="font-black text-white" style={{ fontSize: 2.6 * u * scale }}>{c.name}</span>
-        {c.actor && scale > 1.1 && <span className="font-extrabold" style={{ fontSize: 1.7 * u * scale, color: "#9AA3B5" }}>{c.actor}</span>}
+        <span className="font-black text-white" style={{ fontSize: 2.6 * u * scale }}>{n.main}</span>
+        {/* The actor under the character only when there is room; the character under the actor always (it says who they play). */}
+        {n.sub && (g.showActors || scale > 1.1) && <span className="font-extrabold" style={{ fontSize: 1.7 * u * scale, color: "#9AA3B5" }}>{n.sub}</span>}
       </span>
       {g.showMics && <Mic n={mic} u={u} size={2.2 * scale} />}
     </span>
@@ -193,12 +205,13 @@ function Chip({ c, mic, g, u, scale = 1, row }: { c: Chars[number]; mic: number 
 /** A cast member as a card (full screen). */
 function Card({ c, mic, g, u, scale = 1 }: { c: Chars[number]; mic: number | null; g: Green; u: number; scale?: number }) {
   const s = scale;
+  const n = names(c, g);
   return (
     <div className="flex w-full min-w-0 items-center" style={{ background: "#141821", border: "1px solid #232938", borderRadius: 2.2 * u * s, gap: 1.6 * u * s, padding: 1.3 * u * s }}>
       <Face c={c} u={u} size={9 * s} photos={g.showPhotos} />
       <div className="flex min-w-0 flex-1 flex-col" style={{ gap: 0.3 * u * s }} data-fit="">
-        <span className="font-black leading-tight text-white" style={{ fontSize: 3.2 * u * s }}>{c.name}</span>
-        {c.actor && <span className="font-extrabold leading-tight" style={{ fontSize: 2.1 * u * s, color: "#9AA3B5" }}>{c.actor}</span>}
+        <span className="font-black leading-tight text-white" style={{ fontSize: 3.2 * u * s }}>{n.main}</span>
+        {n.sub && <span className="font-extrabold leading-tight" style={{ fontSize: 2.1 * u * s, color: "#9AA3B5" }}>{n.sub}</span>}
       </div>
       {g.showMics && mic != null && (
         <span className="flex shrink-0 flex-col items-center font-black leading-none" style={{ border: `${Math.max(2, 0.3 * u * s)}px solid ${ACCENT}`, color: ACCENT, borderRadius: 1.2 * u * s, padding: `${0.7 * u * s}px ${1.3 * u * s}px` }}>
@@ -215,13 +228,21 @@ function Card({ c, mic, g, u, scale = 1 }: { c: Chars[number]; mic: number | nul
  * whole chip grows and shrinks with it.
  */
 function EmChip({ c, mic, g }: { c: Chars[number]; mic: number | null; g: Green }) {
+  const n = names(c, g);
   return (
     <span className="inline-flex shrink-0 items-center rounded-full whitespace-nowrap" style={{ background: "#1A1E28", gap: "0.4em", padding: "0.16em 0.6em 0.16em 0.16em" }}>
       {/* Avatar is sized in px: let its box follow the em size here instead. */}
       <span className="block shrink-0 [&>span]:size-full!" style={{ width: "1.7em", height: "1.7em" }}>
         <Face c={c} u={1} size={8} photos={g.showPhotos} />
       </span>
-      <span className="font-black leading-none text-white">{c.name}</span>
+      {g.showActors && n.sub ? (
+        <span className="flex flex-col leading-none">
+          <span className="font-black text-white">{n.main}</span>
+          <span className="font-extrabold" style={{ fontSize: "0.55em", color: "#9AA3B5", marginTop: "0.15em" }}>{n.sub}</span>
+        </span>
+      ) : (
+        <span className="font-black leading-none text-white">{n.main}</span>
+      )}
       {g.showMics && mic != null && (
         <span className="inline-flex items-baseline rounded-full font-black leading-none" style={{ background: "#1C2130", color: ACCENT, fontSize: "0.86em", padding: "0.22em 0.55em", gap: "0.3em" }}>
           <span style={{ fontSize: "0.66em", color: "#9AA3B5" }}>MIC</span>
@@ -248,7 +269,7 @@ function AllBand({ g, chars, u, portrait, box }: { g: Green; chars: Map<string, 
   const max = 4.2 * u;
   const [font, setFont] = useState(max);
   // Anything that changes how much room the names need.
-  const key = JSON.stringify([sides.map((x) => [x.sc?.id, x.cast.map((p) => [p.c.name, p.mic])]), g.showMics, g.showPhotos, portrait, box.w, box.h]);
+  const key = JSON.stringify([sides.map((x) => [x.sc?.id, x.cast.map((p) => [p.c.name, p.c.actor, p.mic])]), g.showMics, g.showPhotos, g.showActors, portrait, box.w, box.h]);
   const [fontsReady, setFontsReady] = useState(0);
   useEffect(() => {
     let live = true;
