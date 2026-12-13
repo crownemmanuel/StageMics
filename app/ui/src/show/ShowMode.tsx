@@ -316,8 +316,14 @@ function MicCard({ show, rt, scene, char, mic, crowded, pending, openFx }: { sho
   const sz = crowded ? { av: 60, name: 22, pad: 14, radius: 22, gap: 10, btnPad: 11, btn: 17 } : { av: 88, name: 30, pad: 22, radius: 28, gap: 16, btnPad: 16, btn: 22 };
   const cardBg = on ? "#182016" : "#14171E";
   const fader = mic != null ? rt.channels[`input:${show.mics.find((m) => m.n === mic)?.channel}`]?.fader : undefined;
+  // The name has the card's whole width (two lines at most) and gets smaller as it gets longer: never cut short.
+  const nameSize = char.name.length > 18 ? sz.name * 0.8 : char.name.length > 10 ? sz.name * 0.9 : sz.name;
   return (
-    <div className="flex border-2" style={{ borderRadius: sz.radius, padding: sz.pad, gap: crowded ? 10 : 14, background: cardBg, borderColor: on ? "#4C6A22" : flag ? "#7A5A1F" : "#1E232D" }}>
+    <div className="flex flex-col border-2" style={{ borderRadius: sz.radius, padding: sz.pad, gap: crowded ? 8 : 12, background: cardBg, borderColor: on ? "#4C6A22" : flag ? "#7A5A1F" : "#1E232D" }}>
+    <span className={cx("line-clamp-2 leading-[1.08] font-black [overflow-wrap:anywhere] [text-wrap:balance]", on && "text-lime")} style={{ fontSize: nameSize }} title={char.actor ? `${char.name} (${char.actor})` : char.name}>
+      {char.name}
+    </span>
+    <div className="flex min-h-0 flex-1" style={{ gap: crowded ? 10 : 14 }}>
     <div className="flex min-w-0 flex-1 flex-col" style={{ gap: sz.gap }}>
       <button type="button" disabled={mic == null} onClick={() => mic != null && openFx({ char, mic })} aria-label={`Effects for ${char.name}`} className="flex items-center gap-3.5 border-0 bg-transparent p-0 text-left text-text">
         <span className="relative flex-none" style={{ width: sz.av, height: sz.av }}>
@@ -327,9 +333,7 @@ function MicCard({ show, rt, scene, char, mic, crowded, pending, openFx }: { sho
           </span>
         </span>
         <span className="flex min-w-0 flex-1 flex-col gap-1.5">
-          <span className="truncate leading-[1.05] font-black" style={{ fontSize: sz.name }}>
-            {char.name}
-          </span>
+          {char.actor && <span className="truncate text-[14px] font-extrabold text-muted">{char.actor}</span>}
           <span className="flex flex-wrap gap-1.5">
             <span className="inline-flex items-center rounded-full bg-chip px-2.5 py-1 text-[13px] font-black text-soft">{mic != null ? `MIC ${mic}` : "NO MIC"}</span>
             {recording && (
@@ -374,6 +378,7 @@ function MicCard({ show, rt, scene, char, mic, crowded, pending, openFx }: { sho
       {mic != null && <LiveToggle live={live} mic={mic} name={char.name} pad={sz.btnPad} size={sz.btn} />}
     </div>
       {mic != null && <Fader name={char.name} level={fader} live={on} narrow={crowded} onSend={(db) => void cmd("level", { who: mic, db })} />}
+    </div>
     </div>
   );
 }

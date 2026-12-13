@@ -314,3 +314,13 @@ export function soundCatalog(show: SoundShow) {
   for (const ch of JSON.stringify(scenes)) h = Math.imul(h ^ ch.charCodeAt(0), 0x01000193);
   return { revision: (h >>> 1) || 1, scenes };
 }
+
+/**
+ * A character's name as a dLive channel name (8 characters, plain ASCII): "Mary", "Innkeepe", "King Herod" →
+ * "KingHero". Accents are dropped (é → e) rather than shown as "?".
+ */
+export function deskLabel(name: string): string {
+  const plain = name.normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[^\x20-\x7e]/g, "").trim();
+  if (plain.length <= 8) return plain;
+  return plain.replace(/\s+/g, "").slice(0, 8);
+}

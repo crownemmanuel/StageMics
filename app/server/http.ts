@@ -3,8 +3,10 @@
 //
 // The operator screen, its WebSocket role and the API answer only this computer unless the operator allows
 // other computers (Settings). The backstage page and its WebSocket role answer the whole LAN, and can only
-// assign mics and confirm scenes.
+// assign mics and confirm scenes. The cast photos page (/photos) answers the whole LAN too, but its API
+// (/api/castphotos) wants the key from its QR code and can only set characters' photos.
 
+import { createHash, timingSafeEqual } from "node:crypto";
 import { createReadStream, existsSync, statSync, unlinkSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { networkInterfaces } from "node:os";
@@ -73,11 +75,22 @@ export function startHttp(engine: Engine, port: number, logBook: LogBook, log: (
       const hash = `#c=${Buffer.from(JSON.stringify(cloudJoinConfig(c, engine.show.showId))).toString("base64url")}`;
       cloud = (c.hostedUrl || local) + hash;
     }
-    return { ip, local, cloud, hosted: !!c.hostedUrl, active: engine.settings.sync.mode === "cloud" ? cloud : local };
+    // The key rides in the fragment: the phone sends it with each request, and it never lands in a URL log.
+    const ph = engine.settings.photos;
+    const photos = ph.enabled && ph.key ? `http://${ip}:${port}/photos#k=${ph.key}` : null;
+    return { ip, local, cloud, hosted: !!c.hostedUrl, active: engine.settings.sync.mode === "cloud" ? cloud : local, photos };
   }
 
   /** Settings as the screens get them: Shader's pairing key is never sent, only whether there is one ("•"). */
-  const screenSettings = () => ({ ...engine.settings, shader: { ...engine.settings.shader, key: engine.settings.shader.key ? "•" : "" } });
+  const screenSettings = () => ({ ...engine.settings, shader: { ...engine.settings.shader, key: engine.settings.shader.key ? "•" : "" }, photos: { ...engine.settings.photos, key: engine.settings.photos.key ? "•" : "" } });
+
+  /** The cast photos page's key (X-Photo-Key), compared in constant time; refused while the page is off. */
+  const sha = (v: string) => createHash("sha256").update(v).digest();
+  function photoKeyOk(req: IncomingMessage): boolean {
+    const ph = engine.settings.photos;
+    const given = req.headers["x-photo-key"];
+    return ph.enabled && !!ph.key && typeof given === "string" && timingSafeEqual(sha(given), sha(ph.key));
+  }
   const fullState = () => ({ apiVersion: SOUND_API_VERSION, show: engine.show, runtime: engine.rt, pending: engine.pendingMics(), settings: screenSettings(), links: links(), log: logBook.lines.slice(-80) });
 
   async function runCmd(cmd: string, args: Record<string, unknown>, source: Source) {
@@ -113,6 +126,8 @@ export function startHttp(engine: Engine, port: number, logBook: LogBook, log: (
     // put a question on this operator screen; they never import or export anything by themselves.
     if (path.startsWith("/api/peer/")) return peerRoute(req, res, path);
 
+    if (path === "/api/castphotos" || path.startsWith("/api/castphotos/")) return castPhotosRoute(req, res, path);
+
     if (path.startsWith("/api/")) {
       if (!operatorOk(req)) return json(res, 403, { ok: false, error: "The Sound app's API only answers this computer" });
       // A web page elsewhere must not drive the desk through this computer's browser.
@@ -128,7 +143,7 @@ export function startHttp(engine: Engine, port: number, logBook: LogBook, log: (
         return res.end(renderSVG(text, { ecc: "M", border: 2, whiteColor: "#FFFFFF", blackColor: "#0B0D12" }));
       }
       const photo = /^\/api\/photo\/([\w-]+)$/.exec(path);
-      if (photo && req.method === "POST") return uploadPhoto(req, res, photo[1]);
+      if (photo && req.method === "POST") return uploadPhoto(req, res, photo[1], "api", 12_000_000);
       // A show file can carry photos: bigger than a command, so it has its own upload (the file's text as the body).
       if (path === "/api/show/import" && req.method === "POST") {
         const body = (await readJson(req, 64_000_000)) as { json?: string; dryRun?: boolean; desk?: boolean } | null;
@@ -149,6 +164,13 @@ export function startHttp(engine: Engine, port: number, logBook: LogBook, log: (
 
     if (req.method !== "GET" && req.method !== "HEAD") return json(res, 405, { ok: false, error: "method not allowed" });
 
+    // The cast photos phone page; its link (with the key) is in Settings → General.
+    if (path === "/photos") return sendFile(res, join(DIST_DIR, "castphotos.html"), "no-cache");
+    if (path === "/photos/") {
+      // The page's assets are relative to "/": send the browser there (it keeps the #k=… key).
+      res.writeHead(302, { Location: "/photos" });
+      return res.end();
+    }
     if (path.startsWith("/photos/")) {
       const file = path.slice(8);
       if (!/^[\w.-]+$/.test(file)) return notFound(res);
@@ -249,19 +271,43 @@ export function startHttp(engine: Engine, port: number, logBook: LogBook, log: (
     return json(res, 404, { ok: false, error: "not found" });
   }
 
-  async function uploadPhoto(req: IncomingMessage, res: ServerResponse, id: string) {
+  /**
+   * The cast photos page: GET the cast (name, actor, mic, photo), POST /api/castphotos/<id> a photo the phone
+   * already made small. Anyone on the network with the key; a web page elsewhere cannot use it (Origin).
+   */
+  async function castPhotosRoute(req: IncomingMessage, res: ServerResponse, path: string) {
+    const origin = req.headers.origin;
+    if (origin && origin.replace(/^https?:\/\//, "") !== req.headers.host) return json(res, 403, { ok: false, error: "cross-origin request refused" });
+    if (!engine.settings.photos.enabled) return json(res, 403, { ok: false, error: "Cast photos are switched off in StageMics (Settings → General)", off: true });
+    if (!photoKeyOk(req)) return json(res, 403, { ok: false, error: "This link is out of date: scan the QR code in StageMics again (Settings → General → Cast photos)", badKey: true });
+    if (path === "/api/castphotos" && req.method === "GET") {
+      const show = engine.show;
+      return json(res, 200, {
+        ok: true,
+        show: show.name,
+        characters: show.characters.map((c) => ({ id: c.id, name: c.name, actor: c.actor ?? "", mic: c.defaultMic, gender: c.gender, palette: c.palette, photo: c.photo, thumb: c.thumb })),
+      });
+    }
+    const m = /^\/api\/castphotos\/([\w-]+)$/.exec(path);
+    if (m && req.method === "POST") return uploadPhoto(req, res, m[1], "photos", 4_000_000);
+    return json(res, 404, { ok: false, error: "not found" });
+  }
+
+  async function uploadPhoto(req: IncomingMessage, res: ServerResponse, id: string, source: Source, limit: number) {
     const c = charById(engine.show, id);
     if (!c) return json(res, 404, { ok: false, error: "no such character" });
-    const body = (await readJson(req, 12_000_000)) as { data?: string; thumb?: string; type?: string } | null;
+    const body = (await readJson(req, limit)) as { data?: string; thumb?: string; type?: string } | null;
     const m = /^data:image\/(jpeg|png|webp);base64,(.+)$/.exec(body?.data ?? "");
     if (!m) return json(res, 400, { ok: false, error: "data must be an image data URL (jpeg, png or webp)" });
     const file = `${id}-${Date.now().toString(36)}.${m[1] === "jpeg" ? "jpg" : m[1]}`;
     writeAtomic(join(PHOTO_DIR, file), Buffer.from(m[2], "base64"));
     const old = c.photo;
-    const r = await runCmd("character.photo", { id, photo: file, thumb: body?.thumb ?? null }, "api");
-    if (r.ok && old && old !== file) {
+    const r = await runCmd("character.photo", { id, photo: file, thumb: body?.thumb ?? null }, source);
+    // Retaken: the old photo's file goes. Refused: the new one does.
+    const drop = r.ok ? (old && old !== file ? old : null) : file;
+    if (drop) {
       try {
-        unlinkSync(join(PHOTO_DIR, old));
+        unlinkSync(join(PHOTO_DIR, drop));
       } catch {
         /* already gone */
       }

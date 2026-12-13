@@ -12,14 +12,14 @@
 
 import { spawn } from "node:child_process";
 import { mkdirSync, readFileSync } from "node:fs";
-import { dliveFader, dliveGetFader, dliveGetMute, dliveGetName, dliveGetSendLevel, dliveMute, dliveSendLevel, dbToLevel, levelToDb, type DliveChannel, type DliveEvent } from "../../shared/dlive.ts";
+import { dliveFader, dliveGetFader, dliveGetMute, dliveGetName, dliveGetSendLevel, dliveMute, dliveSendLevel, dliveSetName, dbToLevel, levelToDb, type DliveChannel, type DliveEvent } from "../../shared/dlive.ts";
 import { AudioInput, listDevices } from "./audio.ts";
 import { DeskLink } from "./desk.ts";
 import { testDesk } from "./deskTest.ts";
 import { UserError } from "./errors.ts";
 import type { MicTarget } from "./logic.ts";
 import {
-  assignMic, backstageView, castWithMics, charById, charFader, cueTargets, fmtDb, trimFrom, detectMicsFromNames, effectiveMic, effectiveMics, micLive, micSig, nextSceneFor, sceneCheckState, presetById, presetChannels, resolvePreset, resolveScene, resolveWho, sceneById, sendDb, visibleScenes,
+  assignMic, backstageView, castWithMics, charById, charFader, cueTargets, deskLabel, fmtDb, holderOf, trimFrom, detectMicsFromNames, effectiveMic, effectiveMics, micLive, micSig, nextSceneFor, sceneCheckState, presetById, presetChannels, resolvePreset, resolveScene, resolveWho, sceneById, sendDb, visibleScenes,
 } from "./logic.ts";
 import {
   AVATAR_PALETTE, FX_AMOUNTS, chKey, clampLevelDb, micInput, migrateShow, readGreenroom, sendKey, uid,
@@ -31,9 +31,10 @@ import { Recorder } from "./recorder.ts";
 import { ShaderLink } from "./shader.ts";
 import { DEFAULT_SHOWS_FOLDER, backupShow, buildShowFile, parseShowFile, placePhotos, summarize, writeShowFile } from "./showfile.ts";
 import { SOUND_COMMANDS, type SoundCommand } from "./spec.ts";
-import { loadLive, saveLive, saveSettings, saveShow, type LiveFile } from "./store.ts";
+import { loadDeskNames, loadLive, saveDeskNames, saveLive, saveSettings, saveShow, type DeskNameStash, type LiveFile } from "./store.ts";
 
-export type Source = "ui" | "backstage" | "osc" | "api" | "mcp" | "cloud" | "internal";
+/** "photos": the cast photos phone page (/photos), which may only set a character's photo. */
+export type Source = "ui" | "backstage" | "photos" | "osc" | "api" | "mcp" | "cloud" | "internal";
 
 export { UserError };
 
@@ -132,6 +133,10 @@ export class Engine {
   private lastLiveJson = "";
   private dirty = { show: false, settings: false, runtime: false };
   private flushQueued = false;
+  /** The desk's own channel names, saved before the first rename after the cast (Settings.deskNames). */
+  private nameStash: DeskNameStash | null = loadDeskNames();
+  /** Desk input → the name StageMics last wrote there; cleared when the desk reconnects or recalls a scene. */
+  private namesWritten = new Map<number, string>();
   private lastMic = new Map<number, boolean | undefined>();
   /** What the Dante feed says per channel; rt.signal is the part that counts (see publishSignal). */
   private rawSignal: Map<number, boolean> | null = null;
@@ -144,6 +149,10 @@ export class Engine {
     this.show = show;
     this.settings = settings;
     this.ev = ev;
+    if (!settings.photos.key) {
+      settings.photos.key = joinKey();
+      saveSettings(settings);
+    }
     const live: LiveFile | null = loadLive();
     const keepScene = live && sceneById(show, live.activeSceneId) ? live.activeSceneId : null;
     this.rt = {
@@ -161,6 +170,7 @@ export class Engine {
       cloud: { status: "off", error: null, at: null },
       meters: null,
       meterSource: null,
+      deskNames: { saved: 0, host: null },
       lan: [],
       appVersion,
       audio: { status: "off", source: settings.audio.source, device: null, rate: null, channels: [], error: null, since: Date.now(), gaps: 0, silent: false },
@@ -241,6 +251,7 @@ export class Engine {
     );
     this.desk.configure(settings.desk);
     if (settings.desk.mode === "dry") this.seedDry();
+    this.rt.deskNames = this.stashInfo();
   }
 
   // ---------------------------------------------------------------- the command handler
@@ -250,6 +261,7 @@ export class Engine {
     const spec = (SOUND_COMMANDS as Record<string, { backstage?: boolean; live?: boolean }>)[cmd];
     if (!spec) throw new UserError(`Unknown command "${cmd}"`);
     if (source === "backstage" && !spec.backstage) throw new UserError(`${cmd} is not allowed from the backstage page`);
+    if (source === "photos" && cmd !== "character.photo") throw new UserError(`${cmd} is not allowed from the cast photos page`);
     // Manual takeover: the show is run by hand. Show commands from outside the operator screen still arrive and
     // are counted and logged, but nothing acts on them (the backstage page's mic checks are not show control).
     if (this.rt.manual.on && REMOTE.has(source) && (spec.live || SHOW_CONTROL.has(cmd))) {
@@ -789,6 +801,23 @@ export class Engine {
         this.ev.log(`network control: OSC ${net.oscEnabled ? `on UDP ${net.oscPort}` : "off"}`);
         return this.hooks.restartOsc ? this.hooks.restartOsc().then(() => ({ ...this.rt.osc })) : { ok: true };
       }
+      case "settings.photos": {
+        const ph = this.settings.photos;
+        if (a.enabled !== undefined) ph.enabled = b(a, "enabled");
+        if (a.newKey === true) ph.key = joinKey();
+        this.dirty.settings = true;
+        this.ev.log(`cast photos from phones: ${ph.enabled ? "on" : "off"}${a.newKey === true ? " (new link: the old QR code no longer works)" : ""}`);
+        return { enabled: ph.enabled };
+      }
+      case "settings.deskNames": {
+        this.settings.deskNames = b(a, "on");
+        if (this.settings.deskNames) this.namesWritten.clear();
+        this.dirty.settings = true;
+        this.ev.log(`desk channel names: ${this.settings.deskNames ? "follow the cast of the live scene (the desk's own names are saved first)" : "left alone"}`);
+        return { on: this.settings.deskNames, saved: this.rt.deskNames.saved, dry: this.settings.desk.mode === "dry" };
+      }
+      case "desk.restoreNames":
+        return this.restoreDeskNames();
       case "settings.remote":
         this.settings.allowRemoteOperator = b(a, "allow");
         this.dirty.settings = true;
@@ -1484,10 +1513,106 @@ export class Engine {
     e.timer.unref?.();
   }
 
+  // ---------------------------------------------------------------- desk channel names after the cast
+
+  private stashInfo() {
+    const n = this.nameStash ? Object.keys(this.nameStash.names).length : 0;
+    return { saved: n, host: n ? this.nameStash!.host : null };
+  }
+
+  /**
+   * Settings.deskNames: each mic's desk channel is named after who wears it in the live scene; a mic nobody in
+   * the scene wears gets the desk's own name back. Never in dry run
+   * (nothing to rename) and never before the desk reported the channel's own name, which is saved to disk first,
+   * so it can always be put back. Writes only when the name it wants changed: a rename on the surface stays
+   * until the mic changes hands.
+   */
+  private syncDeskNames() {
+    if (this.settings.desk.mode !== "desk" || !this.desk.connected || this.desk.readOnly) return;
+    const sc = this.activeScene();
+    if (!sc) return;
+    const host = this.settings.desk.host;
+    if (this.nameStash && this.nameStash.host !== host && Object.keys(this.nameStash.names).length) {
+      this.logSlow("desknames:host", `desk names: the saved names belong to the desk at ${this.nameStash.host}; put them back there first (Settings → Desk & mics)`);
+      return;
+    }
+    const writes: { channel: number; label: string }[] = [];
+    let stashed = false;
+    for (const m of this.show.mics) {
+      const h = holderOf(this.show, sc, m.n);
+      // Worn by someone in the scene: their name. Nobody in it: the desk's own name again, if it was changed.
+      const label = h?.inCast ? deskLabel(h.char.name) : (this.nameStash?.names[String(m.channel)] ?? "");
+      if (!label || this.namesWritten.get(m.channel) === label) continue;
+      const own = this.rt.channels[`input:${m.channel}`]?.name;
+      if (own === undefined) continue; // not read from the desk yet
+      if (!h?.inCast) {
+        if (own === label) this.namesWritten.set(m.channel, label);
+        else writes.push({ channel: m.channel, label });
+        continue;
+      }
+      const stash = (this.nameStash ??= { host, names: {} });
+      if (!(String(m.channel) in stash.names)) {
+        if (own === label) {
+          this.namesWritten.set(m.channel, label);
+          continue;
+        }
+        stash.names[String(m.channel)] = own;
+        stashed = true;
+      }
+      if (own === label) this.namesWritten.set(m.channel, label);
+      else writes.push({ channel: m.channel, label });
+    }
+    // The desk's own names are on disk before anything is renamed (throws, so nothing is written, if they cannot be).
+    if (stashed) {
+      saveDeskNames(this.nameStash);
+      this.rt.deskNames = this.stashInfo();
+      this.dirty.runtime = true;
+    }
+    for (const w of writes) {
+      if (!this.desk.write(dliveSetName(this.desk.n, { kind: "input", number: w.channel }, w.label))) return;
+      this.namesWritten.set(w.channel, w.label);
+      (this.rt.channels[`input:${w.channel}`] ??= {}).name = w.label;
+      this.dirty.runtime = true;
+    }
+    if (writes.length) {
+      this.logSlow("desknames:write", `desk names: ${writes.map((w) => `In ${w.channel} → ${w.label}`).join(", ")}`);
+      this.queueFlush();
+    }
+  }
+
+  /** Put the desk's own channel names back (and stop renaming). */
+  private restoreDeskNames() {
+    if (this.settings.deskNames) {
+      this.settings.deskNames = false;
+      this.dirty.settings = true;
+    }
+    const stash = this.nameStash;
+    if (!stash || !Object.keys(stash.names).length) return { restored: 0, left: 0 };
+    if (this.settings.desk.mode !== "desk") throw new UserError("Connect to the desk first (Settings → Desk & mics): the saved names go back to the dLive");
+    if (stash.host !== this.settings.desk.host) throw new UserError(`These names came from the desk at ${stash.host}: connect to that desk to put them back`);
+    if (!this.desk.connected || this.desk.readOnly) throw new UserError("The desk is not connected");
+    let restored = 0;
+    for (const [ch, name] of Object.entries(stash.names)) {
+      if (!this.desk.write(dliveSetName(this.desk.n, { kind: "input", number: Number(ch) }, name))) break;
+      (this.rt.channels[`input:${ch}`] ??= {}).name = name;
+      delete stash.names[ch];
+      restored++;
+    }
+    this.namesWritten.clear();
+    saveDeskNames(stash);
+    this.rt.deskNames = this.stashInfo();
+    this.dirty.runtime = true;
+    const left = Object.keys(stash.names).length;
+    this.ev.log(`desk names: put ${restored} back${left ? `, ${left} still saved (the desk went away)` : ""}`);
+    return { restored, left };
+  }
+
   // ---------------------------------------------------------------- the desk
 
   private onDeskStatus(st: DeskStatus, err: string | null) {
     const d = this.rt.desk;
+    // Back from a lost link: the desk may have other names now (a scene recalled while we were away).
+    if (st === "connected" && d.status !== "connected") this.namesWritten.clear();
     if (d.status === "connected" && st !== "connected") this.requeueRecent();
     if (d.status !== st) d.since = Date.now();
     d.status = st;
@@ -1619,6 +1744,9 @@ export class Engine {
 
   private onDeskEvent(e: DliveEvent) {
     if (e.type === "scene") {
+      // A desk scene can carry channel names: write the cast's names again.
+      this.namesWritten.clear();
+      this.queueFlush();
       this.ev.log(`desk recalled scene ${e.scene}`);
       return;
     }
@@ -1831,6 +1959,7 @@ export class Engine {
         this.ev.cue(this.rt.activeSceneId ?? "", this.rt.cue + 1);
       }
     });
+    if (this.settings.deskNames) step("naming desk channels", () => this.syncDeskNames());
     // The recorder follows what is now live (it may change rt.rec, which comes round in the next flush).
     if (d.runtime || d.show) {
       step("recorder", () => this.rec.sync());

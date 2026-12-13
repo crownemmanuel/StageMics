@@ -10,6 +10,8 @@ export interface Links {
   cloud: string | null;
   hosted: boolean;
   active: string | null;
+  /** The cast photos phone page with its key, or null while it is off. */
+  photos: string | null;
 }
 
 export interface OpState {

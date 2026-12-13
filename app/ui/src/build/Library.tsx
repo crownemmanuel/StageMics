@@ -6,26 +6,15 @@ import { levelToDb, type DliveKind } from "../../../../shared/dlive.ts";
 import { presetWarnings } from "../../../server/logic.ts";
 import { AVATAR_PALETTE, type Character, type EffectPreset, type FxSend, type WatchChannel } from "../../../server/model.ts";
 import { cmd, toast, useOp } from "../lib/store.ts";
+import { characterPhoto } from "../lib/photo.ts";
 import { ask, Avatar, Icon, SectionLabel, cx } from "../lib/ui.tsx";
 import { Card, EditText, IconBtn } from "./BuildMode.tsx";
 
 // ---------------------------------------------------------------- characters
 
-/** Centre-crop to a square JPEG data URL. */
-async function squareJpeg(file: File, size: number, quality: number): Promise<string> {
-  const bmp = await createImageBitmap(file);
-  const s = Math.min(bmp.width, bmp.height);
-  const c = document.createElement("canvas");
-  c.width = c.height = size;
-  const g = c.getContext("2d")!;
-  g.drawImage(bmp, (bmp.width - s) / 2, (bmp.height - s) / 2, s, s, 0, 0, size, size);
-  bmp.close();
-  return c.toDataURL("image/jpeg", quality);
-}
-
 async function uploadPhoto(id: string, file: File) {
   try {
-    const [data, thumb] = await Promise.all([squareJpeg(file, 512, 0.85), squareJpeg(file, 64, 0.7)]);
+    const { data, thumb } = await characterPhoto(file);
     const r = await fetch(`/api/photo/${id}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ data, thumb }) });
     const j = await r.json();
     if (!j.ok) throw new Error(j.error);

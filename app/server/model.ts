@@ -237,8 +237,18 @@ export interface Settings {
   shader: ShaderSettings;
   /** Set the cast's faders to their saved levels (plus tonight's trims) when a scene goes live. */
   recallLevels: boolean;
+  /**
+   * Name the desk's mic channels after who wears them in the live scene (the dLive shows 8 characters). The
+   * desk's own names are saved first (desk-names.json) and put back with desk.restoreNames.
+   */
+  deskNames: boolean;
   micchart: MicChartSettings;
   greenroom: GreenroomSettings;
+  /**
+   * Cast photos from a phone (/photos): anyone on the network with the key (in the QR code) may set a
+   * character's photo, nothing else. Off: the page and its upload are refused.
+   */
+  photos: { enabled: boolean; key: string };
 }
 
 export interface ShaderSettings {
@@ -315,6 +325,8 @@ export interface Runtime {
   /** Signal meters per mic (0–1, −60…0 dBFS). Null until a meter source (the Dante feed) runs. Not broadcast with the rest: screens get them ~10 times a second as `meters` messages. */
   meters: Record<string, number> | null;
   meterSource: string | null;
+  /** Desk channel names saved before StageMics renamed them after the cast (see Settings.deskNames). */
+  deskNames: { saved: number; host: string | null };
   lan: { address: string; name: string }[];
   appVersion: string;
   /** The Dante (or test) audio input. */
@@ -596,8 +608,11 @@ export function defaultSettings(): Settings {
     recorder: { folder: "", preRollMs: 100, postRollMs: 250 },
     shader: { enabled: false, host: "127.0.0.1", port: 9202, key: "", peerId: "", can: null },
     recallLevels: true,
+    deskNames: false,
     micchart: { hostedUrl: "", computerName: "", refreshToken: "", uid: "", pushed: null, pulled: null },
     greenroom: { ...DEFAULT_GREENROOM },
+    // The key is made on first start (Engine), so every install has its own.
+    photos: { enabled: true, key: "" },
   };
 }
 
@@ -824,6 +839,7 @@ export function migrateSettings(raw: unknown): Settings {
       can: Array.isArray(obj(r.shader).can) ? (obj(r.shader).can as unknown[]).filter((c): c is string => typeof c === "string").slice(0, 8) : null,
     },
     recallLevels: r.recallLevels !== false,
+    deskNames: r.deskNames === true,
     micchart: (() => {
       const m = obj(r.micchart);
       const stamp = (v: unknown) => {
@@ -833,6 +849,7 @@ export function migrateSettings(raw: unknown): Settings {
       return { hostedUrl: str(m.hostedUrl).trim().slice(0, 500), computerName: str(m.computerName).trim().slice(0, 60), refreshToken: str(m.refreshToken), uid: str(m.uid), pushed: stamp(m.pushed), pulled: stamp(m.pulled) };
     })(),
     greenroom: readGreenroom(r.greenroom),
+    photos: { enabled: obj(r.photos).enabled !== false, key: str(obj(r.photos).key).trim().slice(0, 200) },
   };
 }
 

@@ -150,6 +150,7 @@ export function DeskPage() {
         </div>
         <AddMic />
       </Card>
+      <DeskNamesCard />
     </>
   );
 }
@@ -166,6 +167,49 @@ interface DeskTestResult {
 }
 
 /** "Test connection": opens and closes a TCP connection to the desk address (sends nothing), works in dry run. */
+/**
+ * Desk channel names after the cast: each mic's channel on the dLive is named after who wears it in the live
+ * scene. The desk's own names are saved first and put back with one button after the show.
+ */
+function DeskNamesCard() {
+  const settings = useOp((s) => s.settings)!;
+  const rt = useOp((s) => s.runtime)!;
+  const on = settings.deskNames;
+  const saved = rt.deskNames.saved;
+  const dry = settings.desk.mode === "dry";
+  async function toggle(v: boolean) {
+    if (v) {
+      if (await ask("Rename the desk's mic channels after who wears them in the live scene? StageMics saves the desk's own names first, to put back after the show.", { ok: "Rename the channels", danger: false })) void cmd("settings.deskNames", { on: true });
+      return;
+    }
+    if (saved && (await ask(`Put the desk's own names back on ${saved} channel${saved === 1 ? "" : "s"} now?`, { ok: "Put them back", cancel: "Keep the cast names", danger: false }))) void cmd("desk.restoreNames");
+    else void cmd("settings.deskNames", { on: false });
+  }
+  async function restore() {
+    if (await ask(`Put the desk's own names back on ${saved} channel${saved === 1 ? "" : "s"}? Renaming after the cast stops.`, { ok: "Put them back", danger: false })) void cmd("desk.restoreNames");
+  }
+  return (
+    <Card title="Desk channel names">
+      <label className="flex items-center gap-3 text-[15px] font-extrabold">
+        <input type="checkbox" className="size-5 accent-[#B8F25C]" checked={on} onChange={(e) => void toggle(e.target.checked)} />
+        Update the desk with the cast's names
+      </label>
+      <span className="text-sm font-extrabold text-muted">
+        Each mic's channel on the dLive shows who wears it in the live scene (8 letters: “Innkeeper” shows as “Innkeepe”), and changes as soon as a mic changes hands. Mutes and levels are never touched.
+      </span>
+      {on && dry && <div className="rounded-2xl bg-violet-bg px-4 py-3 text-sm font-extrabold text-violet-text">Dry run: nothing is renamed until StageMics is connected to the desk.</div>}
+      <div className="flex flex-wrap items-center gap-3 rounded-2xl bg-well px-4 py-3">
+        <span className="flex-1 text-[15px] font-extrabold">
+          {saved ? `The desk's own names are saved for ${saved} channel${saved === 1 ? "" : "s"}${rt.deskNames.host && rt.deskNames.host !== settings.desk.host ? ` (from the desk at ${rt.deskNames.host})` : ""}.` : "No desk names saved: the desk has its own names."}
+        </span>
+        <button type="button" disabled={!saved || dry || rt.desk.status !== "connected"} onClick={() => void restore()} className="rounded-[14px] bg-lime px-4 py-2.5 text-[15px] font-black text-ink disabled:opacity-40">
+          Restore the desk's names
+        </button>
+      </div>
+    </Card>
+  );
+}
+
 function DeskTest({ host, port, dry }: { host: string; port: number; dry: boolean }) {
   const [busy, setBusy] = useState(false);
   const [r, setR] = useState<DeskTestResult | null>(null);
@@ -535,6 +579,7 @@ export function GeneralPage({ onImport }: { onImport: () => void }) {
           </button>
         </Card>
         <ShowFileCard />
+        <CastPhotosCard />
         <AgentCard />
         <Card title="This computer">
           <label className="flex items-center gap-3 text-[15px] font-extrabold">
@@ -570,6 +615,51 @@ export function GeneralPage({ onImport }: { onImport: () => void }) {
         </div>
       </Card>
     </>
+  );
+}
+
+/**
+ * Cast photos from a phone: a QR code for /photos with its key. Whoever has the link can set characters'
+ * photos (nothing else) from the show network; switch it off, or make a new link so the old one stops working.
+ */
+function CastPhotosCard() {
+  const show = useOp((s) => s.show)!;
+  const settings = useOp((s) => s.settings)!;
+  const links = useOp((s) => s.links);
+  const on = settings.photos.enabled;
+  const url = links?.photos ?? null;
+  const done = show.characters.filter((c) => c.photo).length;
+  const noLan = links?.ip === "localhost";
+  async function newLink() {
+    if (await ask("Make a new link? Phones with the old QR code stop working until they scan the new one.", { ok: "New link" })) void cmd("settings.photos", { newKey: true });
+  }
+  return (
+    <Card title="Cast photos">
+      <span className="text-sm font-extrabold text-muted">
+        Photograph the cast on a phone: scan the code, pick someone, take their photo. It becomes their character's photo here. {done} of {show.characters.length} have one.
+      </span>
+      <label className="flex items-center gap-3 text-[15px] font-extrabold">
+        <input type="checkbox" className="size-5 accent-[#B8F25C]" checked={on} onChange={(e) => void cmd("settings.photos", { enabled: e.target.checked })} />
+        Take cast photos from phones on the network
+      </label>
+      {on && url && (
+        <div className="flex flex-col items-center gap-3">
+          <img src={`/api/qr?text=${encodeURIComponent(url)}`} alt="QR code for the cast photos page" width={220} height={220} className="rounded-2xl bg-white" style={{ width: 220, height: 220 }} />
+          <a href={url} target="_blank" rel="noreferrer" className="max-w-full text-center text-sm font-extrabold break-all text-lime">
+            {url.split("#")[0]}
+          </a>
+        </div>
+      )}
+      {on && noLan && <div className="rounded-2xl bg-amber-bg p-3 text-sm font-extrabold text-amber-text">This computer is on no network a phone can reach.</div>}
+      {on && (
+        <div className="flex flex-wrap items-center gap-3">
+          <button type="button" onClick={() => void newLink()} className="rounded-[14px] bg-chip px-4 py-2 text-[14px] font-black">
+            New link
+          </button>
+          <span className="text-[13px] font-extrabold text-ghost">The link can only set photos. Same Wi-Fi as this computer.</span>
+        </div>
+      )}
+    </Card>
   );
 }
 

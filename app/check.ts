@@ -611,9 +611,64 @@ try {
   const t3 = await api("desk.test", { host: "127.0.0.1", port: probePort });
   ok("… a closed port: not reachable (refused)", t3.ok && t3.result.reachable === false && t3.result.reason === "refused", JSON.stringify(t3.result ?? t3.error));
 
+  // ---- desk channel names after the cast (Settings.deskNames): saved first, follow mic changes, put back
+  const sawName = (input: number, name: string) => surfaceEvents.some((e) => e.type === "name" && e.channel.kind === "input" && e.channel.number === input && e.name === name);
+  const namesFile = join(data, "desk-names.json");
+  const deskNamesState = async () => ((await (await fetch(`http://127.0.0.1:${HTTP}/api/state`)).json()) as any).runtime.deskNames as { saved: number; host: string | null };
+  await api("scene.activate", { scene: "scene_c" });
+  await sleep(200);
+  ok("desk names: off by default, nothing renamed", !sawName(77, "Mary") && !existsSync(namesFile));
+  const dn = await api("settings.deskNames", { on: true });
+  ok("… on: Mary's mic channel (In 77) is named Mary on the desk", dn.ok && (await until(() => sawName(77, "Mary"))), JSON.stringify(dn));
+  const stash = existsSync(namesFile) ? JSON.parse(readFileSync(namesFile, "utf8")) : null;
+  ok("… the desk's own name was saved first (desk-names.json), and only for the renamed channel", stash?.host === "127.0.0.1" && JSON.stringify(stash.names) === JSON.stringify({ "77": "Drama1" }) && (await deskNamesState()).saved === 1, JSON.stringify(stash));
+  ok("… mics nobody in the scene wears keep the desk's names", !surfaceEvents.some((e) => e.type === "name" && e.channel.kind === "input" && e.channel.number !== 77 && e.channel.number !== 79));
+  const mv = await api("assign", { scene: "scene_c", character: "ch_mary", mic: 3 });
+  ok("… Mary moves to mic 3 live: In 79 becomes Mary, In 77 gets its own name back", mv.ok && (await until(() => sawName(79, "Mary") && sawName(77, "Drama1"))), JSON.stringify(mv.error ?? ""));
+  const stash2 = JSON.parse(readFileSync(namesFile, "utf8"));
+  ok("… both channels' own names are kept", stash2.names["77"] === "Drama1" && stash2.names["79"] === "Drama3", JSON.stringify(stash2));
+  surfaceEvents.length = 0;
+  const restoreRes = await api("desk.restoreNames");
+  ok("… restore: the desk gets its own names back, the saved file goes and renaming stops", restoreRes.ok && restoreRes.result.restored === 2 && (await until(() => sawName(79, "Drama3") && sawName(77, "Drama1"))) && !existsSync(namesFile) && (await deskNamesState()).saved === 0 && ((await (await fetch(`http://127.0.0.1:${HTTP}/api/state`)).json()) as any).settings.deskNames === false, JSON.stringify(restoreRes));
+  await api("assign", { scene: "scene_c", character: "ch_mary", mic: 1 });
+  await sleep(200);
+  ok("… after restore a mic change renames nothing", !surfaceEvents.some((e) => e.type === "name" && e.channel.kind === "input" && (e.name === "Mary")));
+  await api("scene.end");
+
   // ---- show files: export the whole show (with a photo) and open it again
   const png = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
   await fetch(`http://127.0.0.1:${HTTP}/api/photo/ch_mary`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ data: png, thumb: png }) });
+
+  // ---- cast photos from a phone (/photos): its own key, only photos, retake replaces the file
+  const cp = `http://127.0.0.1:${HTTP}/api/castphotos`;
+  const photoKey = () => (JSON.parse(readFileSync(join(data, "settings.json"), "utf8")) as { photos?: { key?: string } }).photos?.key ?? "";
+  const k1 = photoKey();
+  const cpGet = (key?: string, origin?: string) => fetch(cp, { headers: { ...(key !== undefined ? { "X-Photo-Key": key } : {}), ...(origin ? { Origin: origin } : {}) } });
+  const cpPost = (id: string, key: string) => fetch(`${cp}/${id}`, { method: "POST", headers: { "Content-Type": "application/json", "X-Photo-Key": key }, body: JSON.stringify({ data: png, thumb: png }) }).then((r) => r.json() as Promise<{ ok: boolean; photo?: string; error?: string }>);
+  const maryPhoto = async () => ((await (await fetch(`http://127.0.0.1:${HTTP}/api/state`)).json()) as any).show.characters.find((c: any) => c.id === "ch_mary")?.photo as string | null;
+  ok("cast photos: the service made a key on first start, and screens only see •", k1.length >= 20 && ((await (await fetch(`http://127.0.0.1:${HTTP}/api/state`)).json()) as any).settings.photos.key === "•");
+  ok("… refused without the key, or with a wrong one", (await cpGet()).status === 403 && (await cpGet("nope")).status === 403);
+  ok("… refused from another web page, even with the key", (await cpGet(k1, "http://evil.example")).status === 403);
+  const cl = (await (await cpGet(k1)).json()) as { ok: boolean; characters?: { id: string; name: string; mic: number | null; actor: string }[] };
+  ok("… with the key: the cast with mics", cl.ok && !!cl.characters?.some((c) => c.id === "ch_mary" && typeof c.mic === "number"), JSON.stringify(cl).slice(0, 200));
+  const maryBefore = await maryPhoto();
+  const up1 = await cpPost("ch_mary", k1);
+  ok("… upload via the photo role sets the photo (the old file goes)", up1.ok && (await maryPhoto()) === up1.photo && existsSync(join(data, "photos", up1.photo!)) && !!maryBefore && !existsSync(join(data, "photos", maryBefore)), JSON.stringify(up1));
+  await sleep(5);
+  const up2 = await cpPost("ch_mary", k1);
+  ok("… retake replaces: new file in, old file deleted", up2.ok && up2.photo !== up1.photo && (await maryPhoto()) === up2.photo && existsSync(join(data, "photos", up2.photo!)) && !existsSync(join(data, "photos", up1.photo!)), JSON.stringify(up2));
+  const upNo = await fetch(`${cp}/ch_mary`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ data: png, thumb: png }) });
+  ok("… an upload without the key is refused and changes nothing", upNo.status === 403 && (await maryPhoto()) === up2.photo);
+  ok("… an unknown character: 404", (await fetch(`${cp}/ch_nobody`, { method: "POST", headers: { "Content-Type": "application/json", "X-Photo-Key": k1 }, body: JSON.stringify({ data: png }) })).status === 404);
+  await api("settings.photos", { enabled: false });
+  ok("… switched off: refused even with the key, and no link on the operator screen", (await cpGet(k1)).status === 403 && ((await (await fetch(`http://127.0.0.1:${HTTP}/api/state`)).json()) as any).links.photos === null);
+  await api("settings.photos", { enabled: true, newKey: true });
+  await until(() => photoKey() !== k1); // settings.json is written just after the command
+  const k2 = photoKey();
+  const lk = ((await (await fetch(`http://127.0.0.1:${HTTP}/api/state`)).json()) as any).links.photos as string;
+  ok("… a new link: the old key is refused, the new one (in the QR link) works", k2 !== k1 && (await cpGet(k1)).status === 403 && (await cpGet(k2)).ok && lk.endsWith(`/photos#k=${k2}`), lk);
+  const pg = await fetch(`http://127.0.0.1:${HTTP}/photos`);
+  ok("… the page is served at /photos", pg.status === 200 || pg.status === 503, String(pg.status));
   const shows = join(data, "shows");
   const sx = await api("show.export", { folder: shows });
   const sfile = sx.ok ? JSON.parse(readFileSync(sx.result.path, "utf8")) : null;

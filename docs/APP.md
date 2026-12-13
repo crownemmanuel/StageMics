@@ -179,6 +179,15 @@ StageMics stays in **dry run** (it sends nothing to the desk) until someone choo
 
 Mic k is desk input 76 + k by default (inputs 77–88, named Drama1 … Dram12 on the show desk). **Detect from desk** reads the names of inputs 1–128 and maps mics by names like `Drama 3`, `Drama3`, `Dram12`, `Radio 4`, `RF5`, `Mic 6`.
 
+### Desk channel names after the cast
+
+Off by default; Settings → Desk & mics → **Desk channel names** (`settings.deskNames {on}`, MCP `desk_names_follow_cast`). While on and connected to the desk (never in dry run), each mic's input on the dLive is named after who wears it in the live scene, 8 characters ("Innkeeper" → "Innkeepe", "King Herod" → "KingHero"), the moment a mic changes hands; a mic nobody in the scene wears gets the desk's own name back. Mutes and levels are never touched.
+
+- Before a channel is first renamed, its own name (as the desk reported it) is written to `desk-names.json` in the data folder with the desk's address, so it survives a crash or a restart.
+- **Restore the desk's names** (`desk.restoreNames`, MCP `restore_desk_names`) writes them back, deletes the file and turns renaming off. It needs the same desk connected.
+- A rename made on the surface stays until that mic changes hands; a desk scene recall or a reconnect makes StageMics write the cast's names again.
+- "Detect from desk" reads mic numbers from the desk's names (Drama1…): restore the names before using it.
+
 ## Show network (StageNet)
 
 StageMics, LiveStage and StageLight find each other by themselves: no addresses to type. The protocol is `shared/stagenet.ts`, the same file in all three repositories: every app broadcasts a small `here` (name, app and version, computer, addresses, ports, protocol versions, show name, show machine or not, busy, links) on UDP 1449 every 2 s to every IPv4 network it has, and answers `who`, `ping` and (LiveStage) `outline?` on a port of its own. A UDP broadcast was chosen over Bonjour because every switch floods it within the VLAN, managed or not (no IGMP snooping, querier or mDNS reflector to get wrong), it needs no library in Node or Rust, and 5353 belongs to the Mac's mDNSResponder. Like Bonjour it stays in one subnet: **Ask this address** reaches a computer on another one. Discovery is read-only.
@@ -280,6 +289,14 @@ A page for a TV in the green room, served by StageMics on the show network: `htt
 - **Switches**: show the next scene; who is in the next scene (off when the list is too long); mic numbers; photos.
 - **Who changes it**: the operator (Settings → Backstage → Green room display), the stage manager on the mic chart page opened on the show network (*Green room* tab, no sign-in), or an agent (MCP `greenroom_display`). One command, `greenroom.set`, which the backstage page is allowed to send; it only changes how the TV looks. Saved in settings (`greenroom`), per computer.
 - **One feed, no extra server**: the TV, the mic chart's view-only page, its controls and the backstage phones all use the same WebSocket role (`/ws?role=backstage`) on the same port, one connection per page (`app/ui/src/lib/stageFeed.ts`). The backstage view carries a `greenroom` block (the look plus the scenes now and next); it is only rebuilt when the show, the live/next scene or the settings change, and only sent when it differs.
+
+## Cast photos
+
+A phone page for photographing the cast: `http://<this computer>:1450/photos#k=<key>`, opened from the QR code on the **Cast photos** card (Settings → General). Pick someone from the cast list (mic number and actor shown, sorted by mic), take their photo (the back camera opens; flip it for a selfie) or choose one from the phone's photos, check the square crop, save. The list shows who has a photo, *To do* / *Done* / *Everyone*, and "23 of 44 done"; a photo can be retaken.
+
+- **Its own permission**: the page's API (`/api/castphotos`) answers the whole LAN, but only with the key from the QR code (sent as `X-Photo-Key`, compared in constant time) and never from a web page on another origin. It can read the cast and set a character's photo (`character.photo`, source `photos`), nothing else. The card can switch it off or make a new link (the old QR code stops working): `settings.photos {enabled?, newKey?}`. The key is made on first start and kept in `settings.json` (`photos`); the operator screen only sees `•`, plus the link.
+- **Small before it travels**: the phone makes the 512 px square JPEG and the 64 px thumbnail itself (`app/ui/src/lib/photo.ts`, also used by Build → Characters), upright whatever the EXIF orientation, cropped nearer the top for portrait shots. A 12 MP photo never crosses the Wi-Fi.
+- **Where photos go**: the data folder's `photos/` and into show files on export, like any character photo; never the repository. Retaking replaces the file (the old one is deleted).
 
 ## Mic chart
 
@@ -407,7 +424,7 @@ Every command (`app/server/spec.ts`) goes through `Engine.run()` in `app/server/
 | `app/server/wav.ts` | mono 24-bit Broadcast WAV writing, size patching, repair |
 | `native/audio/`, `scripts/build-audio.ts` | `stagemics-audio`, the capture helper (Rust, cpal), and its build into `src-tauri/binaries/` |
 | `app/server/main.ts`, `args.ts`, `window.ts`, `store.ts` | wiring, options, app window, files |
-| `app/ui/` | operator app (`index.html`: Show, Recorder, Build), backstage page (`backstage.html`), mic chart (`micchart.html`, Firebase SDK; view only on the show network) and green room TV (`greenroom.html`, `src/greenroom/`); `src/lib/stageFeed.ts` is the one show-network feed they share |
+| `app/ui/` | operator app (`index.html`: Show, Recorder, Build), backstage page (`backstage.html`), mic chart (`micchart.html`, Firebase SDK; view only on the show network) green room TV (`greenroom.html`, `src/greenroom/`) and cast photos phone page (`castphotos.html`, at `/photos`); `src/lib/stageFeed.ts` is the one show-network feed they share |
 | `app/mcp.ts`, `app/check.ts` | MCP server, end-to-end check |
 | `src-tauri/`, `scripts/build-sidecar.ts`, `scripts/release.ts`, `.github/workflows/release.yml` | the desktop app, the service executable, releases and updates ([RELEASES.md](RELEASES.md)) |
 | `scripts/fake-dlive.ts` | the pretend desk |

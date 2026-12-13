@@ -1,7 +1,7 @@
 // Files on disk: ~/Library/Application Support/StageMics/ (SOUND_DATA_DIR overrides, e.g. for tests).
 // Every write goes to a temp file first and is then renamed over the old one, so a crash never leaves half a file.
 
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync, copyFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync, copyFileSync } from "node:fs";
 import { homedir, platform } from "node:os";
 import { join } from "node:path";
 import { demoShow, migrateSettings, migrateShow, defaultSettings, type Settings, type SoundShow } from "./model.ts";
@@ -17,6 +17,7 @@ export const PHOTO_DIR = join(DATA_DIR, "photos");
 const SHOW_FILE = join(DATA_DIR, "show.json");
 const SETTINGS_FILE = join(DATA_DIR, "settings.json");
 const LIVE_FILE = join(DATA_DIR, "live.json");
+const DESK_NAMES_FILE = join(DATA_DIR, "desk-names.json");
 
 mkdirSync(PHOTO_DIR, { recursive: true });
 
@@ -103,4 +104,34 @@ export function loadLive(): LiveFile | null {
 
 export function saveLive(l: LiveFile) {
   writeAtomic(LIVE_FILE, JSON.stringify(l));
+}
+
+/**
+ * The desk's own channel names, saved before StageMics first renamed each one after the cast (input number →
+ * name), with the desk they came from. Kept on disk so they can be put back after the show, even after a crash.
+ */
+export interface DeskNameStash {
+  host: string;
+  names: Record<string, string>;
+}
+
+export function loadDeskNames(): DeskNameStash | null {
+  try {
+    const raw = readJson(DESK_NAMES_FILE) as Partial<DeskNameStash> | undefined;
+    if (!raw || typeof raw.host !== "string" || !raw.names || typeof raw.names !== "object") return null;
+    const names: Record<string, string> = {};
+    for (const [k, v] of Object.entries(raw.names)) if (/^\d+$/.test(k) && typeof v === "string") names[k] = v.slice(0, 8);
+    return { host: raw.host, names };
+  } catch {
+    return null;
+  }
+}
+
+/** Save the stash; an empty one removes the file. */
+export function saveDeskNames(s: DeskNameStash | null) {
+  if (!s || !Object.keys(s.names).length) {
+    rmSync(DESK_NAMES_FILE, { force: true });
+    return;
+  }
+  writeAtomic(DESK_NAMES_FILE, JSON.stringify(s, null, 1));
 }
