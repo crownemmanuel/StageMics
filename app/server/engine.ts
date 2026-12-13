@@ -22,7 +22,7 @@ import {
   assignMic, backstageView, castWithMics, charById, charFader, cueTargets, deskLabel, fmtDb, holderOf, trimFrom, detectMicsFromNames, effectiveMic, effectiveMics, micLive, micSig, nextSceneFor, sceneCheckState, presetById, presetChannels, resolvePreset, resolveScene, resolveWho, sceneById, sendDb, visibleScenes,
 } from "./logic.ts";
 import {
-  AVATAR_PALETTE, FX_AMOUNTS, chKey, clampLevelDb, micInput, migrateShow, readGreenroom, sendKey, uid,
+  AVATAR_PALETTE, FX_AMOUNTS, NOTE_MAX, chKey, clampLevelDb, micInput, migrateShow, readGreenroom, sendKey, uid,
   type Cue, type CueTrigger, type DeskStatus, type EffectPreset, type FxAmount, type FxChoice, type MeterFrame, type Runtime, type Settings, type SoundScene, type SoundShow,
 } from "./model.ts";
 import { describeChange, micChartLinks, planPull } from "./micchart.ts";
@@ -296,6 +296,7 @@ export class Engine {
           cast: castWithMics(this.show, sc).map((c) => ({ id: c.char.id, name: c.char.name, mic: c.mic })),
           cues: sc.cues.map((q, i) => `Q${i + 1} ${q.label}${q.trigger.kind === "livestage" ? " (LiveStage)" : ""}`),
           levels: sc.levels ? Object.fromEntries(Object.entries(sc.levels).map(([id, db]) => [charById(this.show, id)?.name ?? id, db])) : undefined,
+          note: sc.note || undefined,
         }));
 
       // ---- show running
@@ -566,6 +567,16 @@ export class Engine {
         if (sc.id === this.rt.activeSceneId) throw new UserError(`Scene ${sc.code} is live: take people out of it on the operator screen`);
         this.ev.log(`${source}: ${charById(this.show, id)?.name ?? id} taken out of scene ${sc.code}`);
         return this.exec("scene.cast", { scene: sc.id, cast: sc.cast.filter((x) => x !== id) }, source);
+      }
+      case "scene.note": {
+        // The crew's note for one scene (backstage notes page, Build). Empty clears it.
+        const sc = this.scene(a);
+        const text = (typeof a.text === "string" ? a.text : "").replace(/\r\n?/g, "\n").replace(/[\u0000-\u0008\u000b-\u001f]/g, "").trimEnd().slice(0, NOTE_MAX);
+        if ((sc.note ?? "") === text) return { unchanged: true };
+        if (text.trim()) sc.note = text;
+        else delete sc.note;
+        this.ev.log(`${source === "backstage" ? "backstage" : source}: note for scene ${sc.code} ${text.trim() ? "changed" : "cleared"}`);
+        return this.touch();
       }
       case "scene.resetMics": {
         const sc = this.scene(a);

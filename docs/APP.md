@@ -282,6 +282,10 @@ pnpm emulator   # Firebase Auth (9099) + Realtime Database (9000) emulators with
 
 Then in Settings → Backstage → Cloud set Project `demo-mics`, any API key (e.g. `fake-api-key`), Emulator host `127.0.0.1`, and switch to Cloud. If ports 9000 / 9099 are taken, run the emulators on others and write the host as `127.0.0.1:<database port>:<auth port>`.
 
+## Backstage notes
+
+A page for the crew at `http://<this computer>:1450/backstageNote` (any case; QR code and link in Settings → Backstage → **Backstage notes**): every scene in running order, cast or not, with who is on which mic and one note per scene ("Quick change after: Mary's pack to Anna", "New batteries"). The live scene is green and the page opens on it (else on NEXT) and follows the show; *With notes* hides scenes without one. Anyone on the show network with the page can write: a note is saved a moment after typing stops and when the box is left (`scene.note`, a backstage command, up to 4000 characters; empty clears it), kept in the show (so in show files and show presets) and appears on every open copy at once. The operator writes the same note in Build under the cast. It uses the same feed as the backstage phones (`lineup` in the backstage view); agents use `scene_note`, and `scenes.list` includes each note.
+
 ## Green room display
 
 A page for a TV in the green room, served by StageMics on the show network: `http://<this computer>:1450/greenroom` (the address is on the Green room card, Settings → Backstage). Nothing to sign in to and nothing it can change. Double-click it for full screen; the cursor hides after 3 s, and it keeps the screen awake where the browser allows.
@@ -427,7 +431,7 @@ Every command (`app/server/spec.ts`) goes through `Engine.run()` in `app/server/
 | `app/server/wav.ts` | mono 24-bit Broadcast WAV writing, size patching, repair |
 | `native/audio/`, `scripts/build-audio.ts` | `stagemics-audio`, the capture helper (Rust, cpal), and its build into `src-tauri/binaries/` |
 | `app/server/main.ts`, `args.ts`, `window.ts`, `store.ts` | wiring, options, app window, files |
-| `app/ui/` | operator app (`index.html`: Show, Recorder, Build), backstage page (`backstage.html`), mic chart (`micchart.html`, Firebase SDK; on the show network view only, plus Edit for mic swaps) green room TV (`greenroom.html`, `src/greenroom/`) and cast photos phone page (`castphotos.html`, at `/photos`); `src/lib/stageFeed.ts` is the one show-network feed they share |
+| `app/ui/` | operator app (`index.html`: Show, Recorder, Build), backstage page (`backstage.html`), mic chart (`micchart.html`, Firebase SDK; on the show network view only, plus Edit for mic swaps), green room TV (`greenroom.html`, `src/greenroom/`), cast photos phone page (`castphotos.html`, at `/photos`) and backstage notes (`backstagenote.html`, at `/backstageNote`); `src/lib/stageFeed.ts` is the one show-network feed they share |
 | `app/mcp.ts`, `app/check.ts` | MCP server, end-to-end check |
 | `src-tauri/`, `scripts/build-sidecar.ts`, `scripts/release.ts`, `.github/workflows/release.yml` | the desktop app, the service executable, releases and updates ([RELEASES.md](RELEASES.md)) |
 | `scripts/fake-dlive.ts` | the pretend desk |

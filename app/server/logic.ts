@@ -227,6 +227,9 @@ export function backstageView(show: SoundShow, rt: Runtime | null, greenroom: Gr
     activeSceneId: rt?.activeSceneId ?? null,
     nextSceneId: nextSceneFor(show, rt),
     greenroom: { ...greenroom, ...greenroomScenes(show, rt) },
+    lineup: visibleScenes(show)
+      .filter((s) => !s.removed)
+      .map((s) => ({ id: s.id, code: s.code, name: s.name, note: s.note ?? "" })),
   };
 }
 

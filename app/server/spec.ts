@@ -51,6 +51,7 @@ export const SOUND_COMMANDS = {
   "scene.remove": { destructive: true, description: "Delete a scene with its cues. {scene}" },
   "scene.cast": { description: "Set a scene's cast. {scene, cast: character ids}" },
   "scene.leave": { backstage: true, destructive: true, description: "Take one cast member out of a scene (and its cues); the mic chart page's edit mode does this. Refused while that scene is live. {scene, character}" },
+  "scene.note": { backstage: true, description: "The crew's note for a scene, shown on the backstage notes page (/backstageNote) and in Build. Empty text clears it. {scene, text}" },
   "scene.resetMics": { description: "Drop a scene's backstage mic changes (everyone back on their default mic). {scene}" },
   "cue.add": { description: "Add a cue (copies the previous cue's live set). {scene, label?, at?: 0-based index}" },
   "cue.update": { description: "{scene, cue: id, label?, live?: ids, fx?: {charId: {preset, amount} | null}, trigger?: {kind: manual} | {kind: livestage, at}}" },

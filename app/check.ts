@@ -667,6 +667,25 @@ try {
   ok("… delete a preset", spd.ok && (await api("showpreset.list")).result.length === 0);
   await api("scene.cast", { scene: "scene_c", cast: ["ch_mary"] });
 
+  // ---- backstage notes (/backstageNote): a note per scene from the backstage role, in the feed for every scene
+  const nb = new WebSocket(`ws://127.0.0.1:${HTTP}/ws?role=backstage`);
+  const nbMsgs: any[] = [];
+  nb.on("message", (m) => nbMsgs.push(JSON.parse(String(m))));
+  await new Promise((r) => nb.once("open", r));
+  const lineupOf = () => [...nbMsgs].reverse().find((m) => m.t === "backstage")?.view.lineup as { id: string; note: string }[] | undefined;
+  ok("backstage notes: the feed lists every scene, cast or not (scene_d has none)", await until(() => !!lineupOf()?.some((x) => x.id === "scene_d") && lineupOf()!.every((x) => x.note === "")));
+  nb.send(JSON.stringify({ t: "cmd", id: 1, cmd: "scene.note", args: { scene: "scene_d", text: "Collect Mary's pack\r\nNew batteries " } }));
+  ok("… the notes page writes a note (backstage role), every page sees it", await until(() => nbMsgs.some((m) => m.t === "res" && m.id === 1 && m.ok) && lineupOf()?.find((x) => x.id === "scene_d")?.note === "Collect Mary's pack\nNew batteries"));
+  ok("… kept in the show and in scenes.list", (await stateNow()).show.scenes.find((x: any) => x.id === "scene_d").note === "Collect Mary's pack\nNew batteries" && (await api("scenes.list")).result.find((x: any) => x.id === "scene_d").note === "Collect Mary's pack\nNew batteries");
+  const longNote = await api("scene.note", { scene: "scene_c", text: "x".repeat(5000) });
+  ok("… a long note is cut at 4000 characters", longNote.ok && (await stateNow()).show.scenes.find((x: any) => x.id === "scene_c").note.length === 4000);
+  nb.send(JSON.stringify({ t: "cmd", id: 2, cmd: "scene.note", args: { scene: "scene_c", text: "  " } }));
+  ok("… an empty note clears it", await until(() => nbMsgs.some((m) => m.t === "res" && m.id === 2 && m.ok)) && !("note" in (await stateNow()).show.scenes.find((x: any) => x.id === "scene_c")));
+  nb.close();
+  const notesPage = await Promise.all(["/backstageNote", "/backstagenote", "/backstage-notes/"].map((u) => fetch(`http://127.0.0.1:${HTTP}${u}`).then((r) => r.status)));
+  ok("… the page is served at /backstageNote (any case)", notesPage.every((st) => st === 200 || st === 503), notesPage.join());
+  ok("… and its link is on the operator screen", ((await stateNow()).links.notes as string).endsWith("/backstageNote"));
+
   // ---- show files: export the whole show (with a photo) and open it again
   const png = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
   await fetch(`http://127.0.0.1:${HTTP}/api/photo/ch_mary`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ data: png, thumb: png }) });

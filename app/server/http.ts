@@ -3,8 +3,10 @@
 //
 // The operator screen, its WebSocket role and the API answer only this computer unless the operator allows
 // other computers (Settings). The backstage page and its WebSocket role answer the whole LAN, and can only
-// assign mics and confirm scenes. The cast photos page (/photos) answers the whole LAN too, but its API
-// (/api/castphotos) wants the key from its QR code and can only set characters' photos.
+// run the commands spec.ts marks backstage (assign mics, confirm scenes, take someone out of a scene, scene
+// notes, the green room look); the mic chart, green room and notes pages (/backstageNote) use that role too.
+// The cast photos page (/photos) answers the whole LAN too, but its API (/api/castphotos) wants the key from
+// its QR code and can only set characters' photos.
 
 import { createHash, timingSafeEqual } from "node:crypto";
 import { createReadStream, existsSync, statSync, unlinkSync } from "node:fs";
@@ -78,7 +80,7 @@ export function startHttp(engine: Engine, port: number, logBook: LogBook, log: (
     // The key rides in the fragment: the phone sends it with each request, and it never lands in a URL log.
     const ph = engine.settings.photos;
     const photos = ph.enabled && ph.key ? `http://${ip}:${port}/photos#k=${ph.key}` : null;
-    return { ip, local, cloud, hosted: !!c.hostedUrl, active: engine.settings.sync.mode === "cloud" ? cloud : local, photos };
+    return { ip, local, cloud, hosted: !!c.hostedUrl, active: engine.settings.sync.mode === "cloud" ? cloud : local, photos, notes: `http://${ip}:${port}/backstageNote` };
   }
 
   /** Settings as the screens get them: Shader's pairing key is never sent, only whether there is one ("•"). */
@@ -177,6 +179,8 @@ export function startHttp(engine: Engine, port: number, logBook: LogBook, log: (
       return sendFile(res, join(PHOTO_DIR, file), "public, max-age=31536000, immutable");
     }
     if (path === "/backstage" || path === "/backstage/" || path === "/backstage.html") return sendFile(res, join(DIST_DIR, "backstage.html"), "no-cache");
+    // Backstage notes: every scene with the crew's note, editable from any device on the show network.
+    if (/^\/backstage-?notes?\/?$/i.test(path)) return sendFile(res, join(DIST_DIR, "backstagenote.html"), "no-cache");
     // The mic chart on the show network: http://<this computer>:1450/micchart on an iPad or laptop. The page
     // asks for its Firebase web config where Firebase Hosting would answer it, so the same page works in both
     // places; that config is the public web config (the database rules decide who may read or write).

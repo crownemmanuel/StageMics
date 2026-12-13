@@ -106,6 +106,8 @@ export interface SoundScene {
   levels?: Record<string, number>;
   /** When `levels` were saved (ms). */
   levelsAt?: number;
+  /** The crew's note for this scene (the /backstageNote page and Build), e.g. "Collect Mary's pack after". */
+  note?: string;
 }
 
 export type FxSendKind = "monoFxSend" | "stereoFxSend";
@@ -513,6 +515,8 @@ export interface BackstageView {
   nextSceneId: string | null;
   /** For the green room TV: the scene on stage and the one after it in the running order (any scene, cast or not), and how to show them. Only from StageMics itself (not the cloud mirror). */
   greenroom?: GreenroomSettings & { now: GreenroomScene | null; next: GreenroomScene | null };
+  /** Every scene in running order (cast or not) with the crew's note, for the backstage notes page. */
+  lineup?: { id: string; code: string; name: string; note: string }[];
 }
 export interface GreenroomScene {
   id: string;
@@ -523,6 +527,9 @@ export interface GreenroomScene {
 }
 
 // ---------------------------------------------------------------- helpers
+
+/** Longest scene note kept (characters). */
+export const NOTE_MAX = 4000;
 
 export const chKey = (c: DliveChannel) => `${c.kind}:${c.number}`;
 export const sendKey = (from: DliveChannel, to: DliveChannel) => `${chKey(from)}>${chKey(to)}`;
@@ -731,6 +738,7 @@ export function migrateShow(raw: unknown): SoundShow {
         } satisfies Cue;
       }),
       checked: typeof obj(s.checked).at === "number" ? { by: str(obj(s.checked).by), at: num(obj(s.checked).at, 0), ...(typeof obj(s.checked).sig === "string" ? { sig: str(obj(s.checked).sig) } : {}) } : null,
+      ...(str(s.note).trim() ? { note: str(s.note).slice(0, NOTE_MAX) } : {}),
       ...(() => {
         const lv = Object.entries(obj(s.levels)).filter((e): e is [string, number] => typeof e[1] === "number" && Number.isFinite(e[1]));
         return lv.length ? { levels: Object.fromEntries(lv.map(([k, v]) => [k, clampLevelDb(v)])), levelsAt: num(s.levelsAt, 0) } : {};

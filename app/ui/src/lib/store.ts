@@ -12,6 +12,8 @@ export interface Links {
   active: string | null;
   /** The cast photos phone page with its key, or null while it is off. */
   photos: string | null;
+  /** The backstage notes page on this computer's address. */
+  notes: string;
 }
 
 export interface OpState {

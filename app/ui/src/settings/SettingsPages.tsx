@@ -341,6 +341,7 @@ export function BackstagePage() {
           </div>
         </Card>
         <MicChartCard />
+        <BackstageNotesCard />
         <GreenroomCard />
       </div>
     </>
@@ -369,6 +370,30 @@ interface PullPreview {
 }
 
 /** The green room TV: its link and how it looks (the stage manager has the same panel on the mic chart page). */
+/** The backstage notes page (/backstageNote): every scene with the crew's note, for phones and tablets. */
+function BackstageNotesCard() {
+  const links = useOp((s) => s.links);
+  const show = useOp((s) => s.show);
+  const url = links?.notes ?? null;
+  const noLan = links?.ip === "localhost";
+  const n = show?.scenes.filter((x) => !x.removed && x.note?.trim()).length ?? 0;
+  return (
+    <Card title="Backstage notes">
+      <p className="text-sm font-extrabold text-muted">A page for the crew on the show network: every scene in running order with who is on which mic and a note for that scene (quick changes, packs to collect, batteries). Anyone with the page can write a note; it is kept in the show and appears on every open copy at once. The live scene is green. Notes can also be written in Build. {n ? `${n} scene${n === 1 ? " has" : "s have"} a note.` : ""}</p>
+      {url && !noLan ? (
+        <div className="flex flex-col items-center gap-3">
+          <img src={`/api/qr?text=${encodeURIComponent(url)}`} alt="QR code for the backstage notes page" width={200} height={200} className="rounded-2xl bg-white" style={{ width: 200, height: 200 }} />
+          <a href={url} target="_blank" rel="noreferrer" className="max-w-full text-center text-sm font-extrabold break-all text-lime">
+            {url}
+          </a>
+        </div>
+      ) : (
+        <p className="text-sm font-extrabold text-amber">This computer is not on a network yet; the page is at /backstageNote on its address once it is.</p>
+      )}
+    </Card>
+  );
+}
+
 function GreenroomCard() {
   const show = useOp((s) => s.show);
   const rt = useOp((s) => s.runtime);

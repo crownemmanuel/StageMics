@@ -208,8 +208,37 @@ function SceneEditor({ show, scene }: { show: SoundShow; scene: SoundScene }) {
         </div>
       </section>
 
+      <SceneNoteBox key={scene.id} scene={scene} />
+
       <CueGrid show={show} scene={scene} />
     </>
+  );
+}
+
+/** The crew's note for this scene (also on the backstage notes page, /backstageNote). Saved when you leave it. */
+function SceneNoteBox({ scene }: { scene: SoundScene }) {
+  const [text, setText] = useState(scene.note ?? "");
+  const [editing, setEditing] = useState(false);
+  useEffect(() => {
+    if (!editing) setText(scene.note ?? "");
+  }, [scene.note, editing]);
+  return (
+    <section aria-label="Backstage note" className="flex flex-col gap-2">
+      <SectionLabel>Backstage note</SectionLabel>
+      <textarea
+        value={text}
+        rows={2}
+        maxLength={4000}
+        onFocus={() => setEditing(true)}
+        onChange={(e) => setText(e.target.value)}
+        onBlur={() => {
+          setEditing(false);
+          if (text !== (scene.note ?? "")) void cmd("scene.note", { scene: scene.id, text });
+        }}
+        placeholder="A note for the crew in this scene (shown on the backstage notes page)"
+        className="field-sizing-content min-h-[64px] w-full max-w-[860px] resize-y rounded-2xl border-2 border-transparent bg-card px-4 py-3 text-[16px] font-bold outline-none placeholder:text-ghost focus:border-lime"
+      />
+    </section>
   );
 }
 
