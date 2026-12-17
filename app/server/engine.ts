@@ -285,6 +285,23 @@ export class Engine {
     }
   }
 
+  /** A scene's mic'd cast and its non-speaking walk-ons; mics and cues drop anyone no longer in the cast. */
+  private setSceneCast(sc: SoundScene, cast: string[], walkOns: string[]) {
+    sc.cast = [...new Set(cast)];
+    this.setWalkOns(sc, walkOns.filter((id) => !sc.cast.includes(id)));
+    for (const id of Object.keys(sc.mics)) if (!sc.cast.includes(id)) delete sc.mics[id];
+    for (const q of sc.cues) {
+      q.live = q.live.filter((x) => sc.cast.includes(x));
+      for (const id of Object.keys(q.fx)) if (!sc.cast.includes(id)) delete q.fx[id];
+    }
+  }
+
+  private setWalkOns(sc: SoundScene, ids: string[]) {
+    const w = [...new Set(ids)];
+    if (w.length) sc.walkOns = w;
+    else delete sc.walkOns;
+  }
+
   private exec(cmd: SoundCommand, a: Args, source: Source): unknown {
     switch (cmd) {
       case "status":
@@ -294,6 +311,7 @@ export class Engine {
           code: sc.code, id: sc.id, name: sc.name, removed: sc.removed || undefined, active: sc.id === this.rt.activeSceneId || undefined,
           next: sc.id === nextSceneFor(this.show, this.rt) || undefined, check: sc.cast.length ? sceneCheckState(this.show, sc) : undefined, checkedBy: sc.checked?.by,
           cast: castWithMics(this.show, sc).map((c) => ({ id: c.char.id, name: c.char.name, mic: c.mic })),
+          walkOns: sc.walkOns?.length ? sc.walkOns.map((id) => ({ id, name: charById(this.show, id)?.name ?? id })) : undefined,
           cues: sc.cues.map((q, i) => `Q${i + 1} ${q.label}${q.trigger.kind === "livestage" ? " (LiveStage)" : ""}`),
           levels: sc.levels ? Object.fromEntries(Object.entries(sc.levels).map(([id, db]) => [charById(this.show, id)?.name ?? id, db])) : undefined,
           note: sc.note || undefined,
@@ -496,6 +514,13 @@ export class Engine {
         const defaultMic = a.defaultMic === null || a.defaultMic === "" || a.defaultMic === undefined ? (a.defaultMic === undefined ? existing?.defaultMic ?? null : null) : n(a, "defaultMic", 1, this.show.mics.length);
         const palette = a.palette !== undefined ? Math.round(n(a, "palette", 0, AVATAR_PALETTE.length - 1)) : existing?.palette ?? this.show.characters.length % AVATAR_PALETTE.length;
         const actor = a.actor === undefined ? existing?.actor : s(a, "actor", false).trim().slice(0, 80) || undefined;
+        const nonSpeaking = a.nonSpeaking === undefined ? !!existing?.nonSpeaking : a.nonSpeaking === true;
+        if (existing && nonSpeaking && !existing.nonSpeaking) {
+          // Becoming non-speaking takes them off every mic: refused while they are in the live scene's cast (their
+          // mic would stay as it is on the desk).
+          const live = sceneById(this.show, this.rt.activeSceneId);
+          if (live?.cast.includes(existing.id)) throw new UserError(`${existing.name} is in the live scene ${live.code}: end it first, then mark them non-speaking`);
+        }
         if (existing) {
           Object.assign(existing, { name, gender, defaultMic, palette });
           // "Use it in every scene": drop the per-scene mics so the new default applies everywhere.
@@ -506,7 +531,21 @@ export class Engine {
           }
           if (actor) existing.actor = actor;
           else delete existing.actor;
-        } else this.show.characters.push({ id: uid("ch"), name, gender, palette, photo: null, thumb: null, defaultMic, ...(actor ? { actor } : {}) });
+          if (nonSpeaking !== !!existing.nonSpeaking) {
+            if (nonSpeaking) existing.nonSpeaking = true;
+            else delete existing.nonSpeaking;
+            // Move them between the scenes' cast (mic'd) and walk-ons (no mic) wherever they are in.
+            for (const sc of this.show.scenes) {
+              const inCast = sc.cast.includes(existing.id);
+              const inWalk = !!sc.walkOns?.includes(existing.id);
+              if (!inCast && !inWalk) continue;
+              const cast = nonSpeaking ? sc.cast.filter((x) => x !== existing.id) : inCast ? sc.cast : [...sc.cast, existing.id];
+              const walk = nonSpeaking ? [...new Set([...(sc.walkOns ?? []), existing.id])] : (sc.walkOns ?? []).filter((x) => x !== existing.id);
+              this.setSceneCast(sc, cast, walk);
+            }
+          }
+          if (existing.nonSpeaking) existing.defaultMic = null;
+        } else this.show.characters.push({ id: uid("ch"), name, gender, palette, photo: null, thumb: null, defaultMic: nonSpeaking ? null : defaultMic, ...(actor ? { actor } : {}), ...(nonSpeaking ? { nonSpeaking: true as const } : {}) });
         this.touch();
         return { id: existing?.id ?? this.show.characters[this.show.characters.length - 1].id };
       }
@@ -516,6 +555,7 @@ export class Engine {
         this.show.characters = this.show.characters.filter((c) => c.id !== id);
         for (const sc of this.show.scenes) {
           sc.cast = sc.cast.filter((x) => x !== id);
+          if (sc.walkOns) this.setWalkOns(sc, sc.walkOns.filter((x) => x !== id));
           delete sc.mics[id];
           for (const q of sc.cues) {
             q.live = q.live.filter((x) => x !== id);
@@ -551,13 +591,12 @@ export class Engine {
         const sc = this.scene(a);
         const ids = Array.isArray(a.cast) ? a.cast.map(String) : null;
         if (!ids) throw new UserError("cast must be a list of character ids");
-        for (const id of ids) if (!charById(this.show, id)) throw new UserError(`No character ${id}`);
-        sc.cast = [...new Set(ids)];
-        for (const id of Object.keys(sc.mics)) if (!sc.cast.includes(id)) delete sc.mics[id];
-        for (const q of sc.cues) {
-          q.live = q.live.filter((x) => sc.cast.includes(x));
-          for (const id of Object.keys(q.fx)) if (!sc.cast.includes(id)) delete q.fx[id];
-        }
+        const walk = a.walkOns === undefined ? null : Array.isArray(a.walkOns) ? a.walkOns.map(String) : undefined;
+        if (walk === undefined) throw new UserError("walkOns must be a list of character ids");
+        for (const id of [...ids, ...(walk ?? [])]) if (!charById(this.show, id)) throw new UserError(`No character ${id}`);
+        // Non-speaking characters never join the mic'd cast: named in `cast`, they become walk-ons.
+        const silent = (id: string) => !!charById(this.show, id)?.nonSpeaking;
+        this.setSceneCast(sc, ids.filter((id) => !silent(id)), [...(walk ?? sc.walkOns ?? []), ...ids.filter(silent)]);
         return this.touch();
       }
       case "scene.leave": {
@@ -565,6 +604,12 @@ export class Engine {
         // their mic would stay as it is on the desk; the operator does that from Build.
         const sc = this.scene(a);
         const id = s(a, "character");
+        if (sc.walkOns?.includes(id)) {
+          // A walk-on has no mic: nothing on the desk to worry about, live or not.
+          this.ev.log(`${source}: ${charById(this.show, id)?.name ?? id} (non-speaking) taken out of scene ${sc.code}`);
+          this.setWalkOns(sc, sc.walkOns.filter((x) => x !== id));
+          return this.touch();
+        }
         if (!sc.cast.includes(id)) return { unchanged: true };
         if (sc.id === this.rt.activeSceneId) throw new UserError(`Scene ${sc.code} is live: take people out of it on the operator screen`);
         this.ev.log(`${source}: ${charById(this.show, id)?.name ?? id} taken out of scene ${sc.code}`);

@@ -208,7 +208,17 @@ export function nextSceneFor(show: SoundShow, rt: Runtime | null): string | null
 /** The scene on stage now and the one after it in the running order, for the green room TV. */
 export function greenroomScenes(show: SoundShow, rt: Runtime | null): { now: GreenroomScene | null; next: GreenroomScene | null } {
   const order = visibleScenes(show).filter((s) => !s.removed);
-  const card = (s: SoundScene | undefined): GreenroomScene | null => (s ? { id: s.id, code: s.code, name: s.name, cast: s.cast.map((id) => ({ id, mic: effectiveMic(show, s, id) })) } : null);
+  const card = (s: SoundScene | undefined): GreenroomScene | null =>
+    s
+      ? {
+          id: s.id, code: s.code, name: s.name,
+          cast: [
+            ...s.cast.map((id) => ({ id, mic: effectiveMic(show, s, id) })),
+            // Non-speaking cast (walk-ons): backstage needs them ready too, with no mic.
+            ...(s.walkOns ?? []).filter((id) => !s.cast.includes(id) && charById(show, id)).map((id) => ({ id, mic: null, silent: true as const })),
+          ],
+        }
+      : null;
   const i = rt?.activeSceneId ? order.findIndex((s) => s.id === rt.activeSceneId) : -1;
   if (i >= 0) return { now: card(order[i]), next: card(order[i + 1]) };
   const n = nextSceneFor(show, rt);
@@ -222,7 +232,7 @@ export function backstageView(show: SoundShow, rt: Runtime | null, greenroom: Gr
     scenes: visibleScenes(show)
       .filter((s) => !s.removed && s.cast.length)
       .map((s) => ({ id: s.id, code: s.code, name: s.name, cast: s.cast, mics: effectiveMics(show, s), micsAt: s.micsAt, checked: s.checked })),
-    characters: show.characters.map((c) => ({ id: c.id, name: c.name, gender: c.gender, palette: c.palette, photo: c.photo, thumb: c.thumb, defaultMic: c.defaultMic, actor: c.actor || undefined })),
+    characters: show.characters.map((c) => ({ id: c.id, name: c.name, gender: c.gender, palette: c.palette, photo: c.photo, thumb: c.thumb, defaultMic: c.defaultMic, actor: c.actor || undefined, ...(c.nonSpeaking ? { nonSpeaking: true as const } : {}) })),
     micCount: show.mics.length,
     activeSceneId: rt?.activeSceneId ?? null,
     nextSceneId: nextSceneFor(show, rt),

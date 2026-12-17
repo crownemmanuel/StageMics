@@ -33,6 +33,11 @@ export interface Character {
   defaultMic: number | null;
   /** Who plays the part ("Sister Miata"), from the mic chart or typed in. */
   actor?: string;
+  /**
+   * Non-speaking (a walk-on, a crowd member): never on a mic. In a scene they are in `walkOns`, not `cast`, so
+   * cues, the desk, backstage mic checks, the mic chart and the recorder never see them; the green room TV does.
+   */
+  nonSpeaking?: true;
 }
 
 /** Mic n (1-based) is the desk input `channel`, and reaches this computer on Dante Virtual Soundcard channel `dante`. */
@@ -87,6 +92,8 @@ export interface SoundScene {
   /** Set when a re-import no longer finds this scene in LiveStage; kept with its cues until removed. */
   removed: boolean;
   cast: string[];
+  /** Non-speaking cast members in this scene (characters marked nonSpeaking): on the green room TV only, never on a mic. */
+  walkOns?: string[];
   /** Per-scene mic for a character (set backstage or by the mic chart), overriding the character's default mic. 0 = no mic in this scene. */
   mics: Record<string, number>;
   /** When `mics` last changed (ms), so the cloud backstage can tell whose change is newer. */
@@ -515,7 +522,7 @@ export interface BackstageView {
   signal: Record<string, boolean> | null;
   /** `mics`: every cast member's mic in that scene (defaults filled in). */
   scenes: { id: string; code: string; name: string; cast: string[]; mics: Record<string, number>; micsAt: number; checked: SceneCheck | null }[];
-  characters: { id: string; name: string; gender: Gender; palette: number; photo: string | null; thumb: string | null; defaultMic: number | null; actor?: string }[];
+  characters: { id: string; name: string; gender: Gender; palette: number; photo: string | null; thumb: string | null; defaultMic: number | null; actor?: string; nonSpeaking?: true }[];
   micCount: number;
   activeSceneId: string | null;
   nextSceneId: string | null;
@@ -528,8 +535,8 @@ export interface GreenroomScene {
   id: string;
   code: string;
   name: string;
-  /** Cast in order, with the mic each wears there (null = none). */
-  cast: { id: string; mic: number | null }[];
+  /** Cast in order, with the mic each wears there (null = none); non-speaking cast last, `silent`, never with a mic. */
+  cast: { id: string; mic: number | null; silent?: true }[];
 }
 
 // ---------------------------------------------------------------- helpers
@@ -710,6 +717,7 @@ export function migrateShow(raw: unknown): SoundShow {
       thumb: typeof c.thumb === "string" && c.thumb.startsWith("data:image/") ? c.thumb : null,
       defaultMic: typeof c.defaultMic === "number" ? c.defaultMic : null,
       ...(typeof c.actor === "string" && c.actor.trim() ? { actor: c.actor.trim().slice(0, 80) } : {}),
+      ...(c.nonSpeaking === true ? { nonSpeaking: true as const } : {}),
     };
   });
   const amount = (a: unknown): FxAmount => (a === "light" || a === "full" ? a : "medium");
@@ -726,6 +734,10 @@ export function migrateShow(raw: unknown): SoundShow {
       removed: s.removed === true,
       ...(arr(s.aliases).some((a) => typeof a === "string") ? { aliases: arr(s.aliases).filter((a): a is string => typeof a === "string" && !!a) } : {}),
       cast: arr(s.cast).filter((id): id is string => typeof id === "string"),
+      ...(() => {
+        const w = arr(s.walkOns).filter((id): id is string => typeof id === "string" && !!id && !arr(s.cast).includes(id));
+        return w.length ? { walkOns: [...new Set(w)] } : {};
+      })(),
       mics: Object.fromEntries(Object.entries(obj(s.mics)).filter((e): e is [string, number] => typeof e[1] === "number")),
       micsAt: num(s.micsAt, 0),
       cues: arr(s.cues).map((y) => {

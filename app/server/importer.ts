@@ -207,8 +207,8 @@ export function mergeImport(show: SoundShow, inc: Incoming): { show: SoundShow; 
     } else {
       const sc: SoundScene = { id: s.id, code: s.code, name: s.name, order: 0, group: s.group, source: "livestage", removed: false, cast: [], mics: {}, micsAt: 0, cues: [], checked: null, ...(s.aliases ? { aliases: s.aliases } : {}) };
       // A new group scene takes the cast and cues already built on one of its scenes (the first that has some).
-      const from = s.aliases?.map((id) => byId.get(id)).find((x) => x && (x.cues.length || x.cast.length));
-      if (from) Object.assign(sc, { cast: [...from.cast], mics: { ...from.mics }, micsAt: from.micsAt, cues: structuredClone(from.cues), checked: from.checked });
+      const from = s.aliases?.map((id) => byId.get(id)).find((x) => x && (x.cues.length || x.cast.length || x.walkOns?.length));
+      if (from) Object.assign(sc, { cast: [...from.cast], ...(from.walkOns?.length ? { walkOns: [...from.walkOns] } : {}), mics: { ...from.mics }, micsAt: from.micsAt, cues: structuredClone(from.cues), checked: from.checked });
       report.added.push(s.code);
       out.push(sc);
     }

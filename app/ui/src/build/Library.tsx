@@ -55,7 +55,7 @@ function CharacterCard({ c }: { c: Character }) {
     const all = await ask(`${c.name} has a mic of their own in ${own.length} scene${own.length === 1 ? "" : "s"}: ${list}${own.length > 6 ? "…" : ""}. Use ${mic ? `mic ${mic}` : "no mic"} there too?`, { ok: "Use it in every scene", danger: false });
     save({ defaultMic: mic, applyToScenes: all });
   };
-  const scenes = show.scenes.filter((s) => s.cast.includes(c.id)).length;
+  const scenes = show.scenes.filter((s) => s.cast.includes(c.id) || s.walkOns?.includes(c.id)).length;
   return (
     <div className="flex flex-col gap-4 rounded-[28px] border-2 border-line bg-panel p-5">
       <div className="flex items-center gap-4">
@@ -90,7 +90,16 @@ function CharacterCard({ c }: { c: Character }) {
             </button>
           ))}
         </div>
-        <select className="field h-10 flex-1" value={c.defaultMic ?? ""} onChange={(e) => void setMic(e.target.value ? Number(e.target.value) : null)} aria-label="Default mic">
+        <button
+          type="button"
+          aria-pressed={!!c.nonSpeaking}
+          title="Non-speaking: in scenes but never on a mic. Shows on the green room TV, not on the mic screens."
+          onClick={() => save({ nonSpeaking: !c.nonSpeaking })}
+          className={cx("rounded-full px-4 py-2 text-sm", c.nonSpeaking ? "bg-text font-black text-ink" : "bg-well font-extrabold text-dim")}
+        >
+          Non-speaking
+        </button>
+        {!c.nonSpeaking && <select className="field h-10 flex-1" value={c.defaultMic ?? ""} onChange={(e) => void setMic(e.target.value ? Number(e.target.value) : null)} aria-label="Default mic">
           <option value="">No mic</option>
           {show.mics.map((m) => {
             const other = show.characters.find((x) => x.id !== c.id && x.defaultMic === m.n);
@@ -101,7 +110,7 @@ function CharacterCard({ c }: { c: Character }) {
               </option>
             );
           })}
-        </select>
+        </select>}
       </div>
       <div className="flex flex-wrap items-center gap-1.5">
         {AVATAR_PALETTE.map((p, i) => (

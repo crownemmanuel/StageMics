@@ -3,7 +3,7 @@
 
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { castWithMics, charById, micClashes, presetById, visibleScenes } from "../../../server/logic.ts";
-import { FX_AMOUNTS, type Cue, type SoundScene, type SoundShow } from "../../../server/model.ts";
+import { FX_AMOUNTS, type Character, type Cue, type SoundScene, type SoundShow } from "../../../server/model.ts";
 import { cmd, useOp } from "../lib/store.ts";
 import { ask, Avatar, Icon, SectionLabel, SideList, cx, fmtTime, type IconName } from "../lib/ui.tsx";
 import { DantePage } from "./DantePage.tsx";
@@ -122,7 +122,8 @@ function SceneEditor({ show, scene }: { show: SoundShow; scene: SoundScene }) {
   const [adding, setAdding] = useState(false);
   const cast = castWithMics(show, scene);
   const clashes = micClashes(show, scene);
-  const notIn = show.characters.filter((c) => !scene.cast.includes(c.id));
+  const walkOns = (scene.walkOns ?? []).map((id) => charById(show, id)).filter((c): c is Character => !!c);
+  const notIn = show.characters.filter((c) => !scene.cast.includes(c.id) && !scene.walkOns?.includes(c.id));
   const overrides = Object.keys(scene.mics).length;
   return (
     <>
@@ -163,6 +164,18 @@ function SceneEditor({ show, scene }: { show: SoundShow; scene: SoundScene }) {
               </button>
             </div>
           ))}
+          {walkOns.map((char) => (
+            <div key={char.id} className="group flex items-center gap-3 rounded-full border-2 border-dashed border-line2 py-2 pr-3 pl-2" title="Non-speaking: on the green room TV, never on a mic">
+              <Avatar c={char} size={52} />
+              <span className="flex flex-col">
+                <span className="text-xl font-black">{char.name}</span>
+                <span className="text-xs font-extrabold tracking-[0.5px] text-muted">NON-SPEAKING</span>
+              </span>
+              <button type="button" aria-label={`Take ${char.name} out of this scene`} onClick={() => void cmd("scene.cast", { scene: scene.id, cast: scene.cast, walkOns: (scene.walkOns ?? []).filter((x) => x !== char.id) })} className="ml-1 inline-flex size-8 items-center justify-center rounded-full text-ghost hover:bg-chip hover:text-text">
+                <Icon name="close" size={16} />
+              </button>
+            </div>
+          ))}
           <div className="relative">
             <button type="button" onClick={() => setAdding(!adding)} className="inline-flex min-h-[68px] items-center gap-2 rounded-full border-2 border-dashed border-[#3A4256] px-[22px] text-base font-black text-dim">
               <Icon name="plus" size={18} stroke={2.6} />
@@ -174,7 +187,7 @@ function SceneEditor({ show, scene }: { show: SoundShow; scene: SoundScene }) {
                   <button key={c.id} type="button" onClick={() => void cmd("scene.cast", { scene: scene.id, cast: [...scene.cast, c.id] })} className="flex items-center gap-3 rounded-2xl p-2 text-left hover:bg-chip">
                     <Avatar c={c} size={36} />
                     <span className="flex-1 text-base font-black">{c.name}</span>
-                    <span className="text-xs font-extrabold text-muted">{c.defaultMic ? `MIC ${c.defaultMic}` : ""}</span>
+                    <span className="text-xs font-extrabold text-muted">{c.nonSpeaking ? "NON-SPEAKING" : c.defaultMic ? `MIC ${c.defaultMic}` : ""}</span>
                   </button>
                 ))}
                 {!notIn.length && <span className="p-3 text-sm font-extrabold text-muted">Everyone is in. Add characters in Characters.</span>}

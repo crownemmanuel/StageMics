@@ -383,6 +383,29 @@ try {
   await api("greenroom.set", { layout: "full", background: "#0B0D12", showNextCast: true });
   const grPage = await fetch(`http://127.0.0.1:${HTTP}/greenroom`);
   ok("green room page is served on the show network", grPage.ok && (await grPage.text()).includes("greenroom"));
+  {
+    // Non-speaking cast: in the scene, on the green room TV, never on a mic.
+    const crowd = (await api("character.save", { name: "Crowd Woman", gender: "female", defaultMic: 3, nonSpeaking: true })).result.id as string;
+    const sc7 = () => api("scenes.list").then((r) => (r.result as { id: string; cast: { id: string }[]; walkOns?: { id: string }[] }[]).find((x) => x.id === "demo_7")!);
+    const before = await sc7();
+    await api("scene.cast", { scene: "demo_7", cast: [...before.cast.map((c) => c.id), crowd] });
+    const after = await sc7();
+    ok("non-speaking: added to a scene they are a walk-on, not in the mic'd cast", !after.cast.some((c) => c.id === crowd) && !!after.walkOns?.some((c) => c.id === crowd) && after.cast.length === before.cast.length, JSON.stringify(after));
+    await api("scene.activate", { scene: "demo_7" });
+    ok("non-speaking: on the green room TV with no mic", await until(() => bsMsgs.some((m) => m.t === "backstage" && m.view.greenroom?.now?.id === "demo_7" && m.view.greenroom.now.cast.some((p: { id: string; mic: number | null; silent?: boolean }) => p.id === crowd && p.mic === null && p.silent))));
+    ok("non-speaking: not in the backstage mic view", bsMsgs.filter((m) => m.t === "backstage").at(-1)!.view.scenes.every((s: { cast: string[] }) => !s.cast.includes(crowd)));
+    await api("scene.end");
+    await api("character.save", { id: crowd, name: "Crowd Woman", nonSpeaking: false });
+    const speaking = await sc7();
+    ok("non-speaking off: they join the scene's mic'd cast", speaking.cast.some((c) => c.id === crowd) && !speaking.walkOns?.length, JSON.stringify(speaking));
+    await api("scene.activate", { scene: "demo_7" });
+    const refuse = await api("character.save", { id: crowd, name: "Crowd Woman", nonSpeaking: true });
+    ok("non-speaking: refused while they are in the live scene's cast", !refuse.ok, JSON.stringify(refuse));
+    await api("scene.end");
+    await api("character.remove", { id: crowd });
+    const gone = await sc7();
+    ok("non-speaking: deleting the character clears them from the scene", gone.cast.length === before.cast.length && !gone.walkOns);
+  }
   bs.close();
   const bsOp = new WebSocket(`ws://127.0.0.1:${HTTP}/ws?role=operator`);
   ok("operator WebSocket from this computer is allowed", await new Promise((r) => { bsOp.once("open", () => r(true)); bsOp.once("error", () => r(false)); }));
